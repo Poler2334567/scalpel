@@ -113,10 +113,11 @@ const own = o => { setLegs(o, false); if (!onDrone(o)) mounts(o, false); o.trave
 
 // Payloads that can be fitted to a model, all from the project's scalpel.json. payloads and switch: model names. fits: {carrier: how much payloads grow on it}; those with a Mount15 keep their real size.
 // only: {payload: [the carriers that may choose it]}, all of them when it is not listed. A saved layout keeps what it has. was: old payload names in saved layouts. seats: payload name to [front, up], where the switch sits in metres on the small carrier; the switch box shows once a payload has one
-const {payloads: PAY = '', switch: SWITCH = '', seats: SEATS = {}, fits: FITS = {}, only: ONLY = {}, was: WAS = {}, payload_names: PNAMES = {}, payload_group: GROUP = {prefix: 'Frag_', title: 'More'}, big_offset: BIG = [0, 0, 0]} = PROJECT;
+// switch_arm: {model, at: {carrier: [x, y, z in mm, turn in degrees]}, skip: [payloads without it]}: instead of seats, a model that holds the switch in the same place for every payload, with a NAME_Mount10 and NAME_Mount15 group
+const {payloads: PAY = '', switch: SWITCH = '', seats: SEATS = {}, switch_arm: ARM = null, fits: FITS = {}, only: ONLY = {}, was: WAS = {}, payload_names: PNAMES = {}, payload_group: GROUP = {prefix: 'Frag_', title: 'More'}, big_offset: BIG = [0, 0, 0]} = PROJECT;
 $('n_switch').textContent = PROJECT.switch_title || 'Switch'; $('n_frags').textContent = GROUP.title + ' type';
-const fittedOn = ref => items.filter(i => i.payload && (ref === PAY || ref === SWITCH && hasSwitch(i)));
-const hasSwitch = i => !!SEATS[i.payload] && i.switchOn !== false;
+const fittedOn = ref => items.filter(i => i.payload && (ref === PAY || [SWITCH, ARM?.model].includes(ref) && hasSwitch(i)));
+const takesSwitch = i => ARM ? !!i.payload && !!ARM.at[i.ref] && !ARM.skip.includes(i.payload) : !!SEATS[i.payload], hasSwitch = i => takesSwitch(i) && i.switchOn !== false;
 // the payload buttons follow the Payload_ groups in the code, so removing or renaming one there is enough
 let payloadsSeen = null, payloadNames = [];
 async function payloadList() {
@@ -136,7 +137,7 @@ const wearLegs = (i, l) => { i.legs = l; setLegs(i.body, l === 'long'); baseBox(
 async function fitPayload(i) {
   let want = i.payload; const sw = hasSwitch(i), token = i.fitting = {}, k = FITS[i.ref], g = new T.Group(); g.name = 'Fitted';
   if (want) {
-    const [all, limit] = await Promise.all([load(PAY), sw ? load(SWITCH) : null]); if (i.fitting !== token) return; // a newer choice won
+    const [all, limit, arm] = await Promise.all([load(PAY), sw ? load(SWITCH) : null, sw && ARM ? load(ARM.model) : null]); if (i.fitting !== token) return; // a newer choice won
     if (WAS[want] && !all.getObjectByName('Payload_' + want)) want = i.payload = WAS[want];
     const p = all.getObjectByName('Payload_' + want);
     if (p) {
@@ -144,7 +145,8 @@ async function fitPayload(i) {
       if (!real) { p.scale.multiplyScalar(k); p.position.multiplyScalar(k); } else if (k > 1) p.position.add(V(...BIG)); // to the bigger carrier's holder rings
     }
     else { want = i.payload = ''; if (layoutName) save(); } // no longer in the code
-    if (p && limit) { limit.position.set(0, SEATS[want][1] * k, -SEATS[want][0] * k); g.add(limit); }
+    if (p && arm) { const [x, y, z, turn] = ARM.at[i.ref]; mounts(arm, k > 1); limit.position.set(x / 1000, z / 1000, -y / 1000); limit.rotation.y = turn * Math.PI / 180; g.add(arm, limit); }
+    else if (p && limit) { limit.position.set(0, SEATS[want][1] * k, -SEATS[want][0] * k); g.add(limit); }
   }
   const old = i.body.getObjectByName('Fitted'); if (old) old.removeFromParent(); if (want) i.body.add(g); baseBox(i); wireUp(i); refresh();
 }
@@ -199,7 +201,7 @@ function refresh() { // the orange box, the measurements and the fields
   set('pos_x', num(h.position.x * 1000)); set('pos_y', num(h.position.y * 1000)); set('pos_z', num(-h.position.z * 1000));
   set('rot_x', num(deg(h.rotation.x))); set('rot_y', num(deg(h.rotation.y))); set('rot_z', num(-deg(h.rotation.z)));
   set('size_x', num(z.x * 1000)); set('size_y', num(z.y * 1000)); set('size_z', num(z.z * 1000)); $('p_lock').checked = i.lock;
-  $('f_payload').hidden = !FITS[i.ref]; if (FITS[i.ref]) payloadRow(); document.querySelectorAll('[data-legs]').forEach(b => b.ariaPressed = b.dataset.legs === (i.legs || 'short')); $('p_switch').checked = i.switchOn !== false; $('l_switch').hidden = !SEATS[i.payload];
+  $('f_payload').hidden = !FITS[i.ref]; if (FITS[i.ref]) payloadRow(); document.querySelectorAll('[data-legs]').forEach(b => b.ariaPressed = b.dataset.legs === (i.legs || 'short')); $('p_switch').checked = i.switchOn !== false; $('l_switch').hidden = !takesSwitch(i);
   const v = variants(i.body); $('f_variant').hidden = v.length < 2; $('p_variant').replaceChildren(...v.map(n => new Option(n.name.replace('Payload_', ''), n.name, false, n.name === i.variant)));
   $('f_top').hidden = i.kind !== 'cube' && i.kind !== 'cylinder'; $('f_hole').hidden = i.kind !== 'tube'; $('f_color').hidden = i.kind === 'model';
   if (i.kind !== 'model') { set('p_color', i.color); set('p_top', i.top * 100); set('p_hole', i.hole * 100); $('v_top').textContent = Math.round(i.top * 100) + '%'; $('v_hole').textContent = Math.round(i.hole * 100) + '%'; }

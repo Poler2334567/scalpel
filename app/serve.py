@@ -459,8 +459,8 @@ class Handler(BaseHTTPRequestHandler):
         global page_error, edited
         url = urllib.parse.urlparse(self.path); size = int(self.headers.get("Content-Length") or 0)
         mine = self.headers.get("Origin") in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")  # not some other web page
-        if url.path in ("/edit", "/inbox", "/reply", "/write") and "Origin" not in self.headers: mine = True  # an AI's curl or MCP server; browsers always send Origin with a POST
-        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release", "/import", "/team", "/key", "/view", "/cowork", "/ask") or size > (200_000_000 if url.path == "/import" else 20_000_000): return self.send(b"", "text/plain", 403)
+        if url.path in ("/edit", "/inbox", "/reply", "/write", "/chat") and "Origin" not in self.headers: mine = True  # an AI's curl or MCP server; browsers always send Origin with a POST
+        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release", "/import", "/team", "/key", "/view", "/cowork", "/ask", "/chat") or size > (200_000_000 if url.path == "/import" else 20_000_000): return self.send(b"", "text/plain", 403)
         body = self.rfile.read(size)
         who = re.sub(r"[^\w .-]", "", self.headers.get("X-Agent", ""))[:40]
         if who and who != mail["who"]:
@@ -468,6 +468,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/view":  # an empty body ends the sharing
             with lock: eye.update({"strip" if "strip" in url.query else "now": body} if body else dict(now=b"", strip=b""), at=time.time())
             return self.answer(dict(error=None))
+        if url.path == "/chat":  # the open AI chat: nothing in the body fetches its next question for the team, {"n": 1, "text": "..."} answers it
+            try: d = json.loads(body or b"{}"); return self.answer(dict(ok=team.chat_said(d["n"], d["text"])) if "n" in d else team.chat_next())
+            except (ValueError, KeyError, TypeError) as e: return self.answer(dict(error=f"It did not work: {e}"), 400)
         if url.path == "/ask":  # a question of somebody else's team for an AI on this computer
             try: d = json.loads(body); return self.answer(dict(text=team.answer_for(d["kind"], d["prompt"], [base64.b64decode(p, validate=True) for p in d.get("pictures", [])], settings["team"])))
             except NoPictures as e: return self.answer(dict(error=str(e) or "It cannot see pictures.", blind=True))

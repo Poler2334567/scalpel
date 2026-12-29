@@ -13,6 +13,7 @@ KINDS = dict(
     antigravity=dict(title="Gemini", needs="Antigravity (agy)", exe="agy", can=[]),
     grok=dict(title="Grok", needs="Grok Build, or an xAI key", exe="grok", can=["subagents"], url="https://api.x.ai/v1"),
     deepseek=dict(title="DeepSeek", needs="a DeepSeek key", can=[], url="https://api.deepseek.com", model="deepseek-flash"),
+    chat=dict(title="Claude CLI", needs="an open AI chat on this computer that listens for the team", can=[], hint="The AI chat you have open in a terminal, not a new one"),
     custom=dict(title="Other", needs="an address, a model and usually a key", can=[], hint="Any service or local program with an OpenAI-style address"),
 )
 AGENT = dict(on=False, model="", effort="", copies=1, plugins=False, subagents=False, access="project", url="")
@@ -50,7 +51,7 @@ class Team:
     def __init__(self, home, find, write, measure, read, exists, language, changed, folder, draw, shared):
         """find(name): (program, environment). write(name, code): error or None. measure(name): the size of each part. read(name), exists(name): models. language(): the modelling guide. changed(): tell the window. folder(): the project folder. draw(names, view): a PNG of models. shared(): pictures of what the user looks at, if they share it."""
         self.keyfile, self.find, self.write, self.measure, self.read, self.exists, self.language, self.changed, self.folder, self.draw, self.shared = Path(home) / "keys.json", find, write, measure, read, exists, language, changed, folder, draw, shared; self.eyes = {}  # (AI, model, way): whether it can see, found out with a small test picture
-        self.lock, self.procs = threading.RLock(), set(); self.running = self.stopping = False; self.lent, self.remote, self.shared_with, self.waiting, self.numbers = set(), {}, False, {}, 0
+        self.lock, self.procs = threading.RLock(), set(); self.running = self.stopping = False; self.lent, self.remote, self.shared_with, self.waiting, self.numbers = set(), {}, False, {}, 0; self.open_chat, self.chat_heard = {}, 0.
         self.log, self.jobs, self.used, self.task, self.set = [], [], 0, "", dict(DEFAULTS)
 
     # ---- cowork: AIs of a guest, who joined from another computer. They run there; the window carries the questions over ----
@@ -96,10 +97,43 @@ class Team:
         a = {**AGENT, **team.get("agents", {}).get(kind, {}), "access": "project", "plugins": False, "subagents": False}; way = self.way(kind, a)
         if not way: raise RuntimeError(f"{KINDS[kind]['title']} is not ready.")
         if kind == "grok" and way == "cli" and pictures: raise NoPictures("Shared over cowork, Grok gets no file tool, so it cannot open pictures.")
-        return self.ask_program(kind, a, prompt, pictures, self.lent) if way == "cli" else self.ask_web(kind, a, prompt, pictures)
+        return self.ask_chat(prompt, pictures, True) if way == "chat" else self.ask_program(kind, a, prompt, pictures, self.lent) if way == "cli" else self.ask_web(kind, a, prompt, pictures)
     def drop_lent(self):
-        with self.lock: procs = list(self.lent)
+        with self.lock:
+            procs = list(self.lent)
+            for w in self.open_chat.values():
+                if w["lent"]: w["error"] = "The session ended."
         for p in procs: self.kill(p)
+
+    # ---- an AI chat that is already open on this computer. It fetches its questions itself, with POST /chat ----
+    def ask_chat(self, prompt, pictures, lent=False):
+        with tempfile.TemporaryDirectory(prefix="scalpel-chat-", ignore_cleanup_errors=True) as d:
+            files = [Path(d) / f"picture{i}.{kind_of(data)}" for i, data in enumerate(pictures, 1)]
+            for f, data in zip(files, pictures): f.write_bytes(data)
+            w = dict(prompt=prompt, pictures=list(map(str, files)), lent=lent, taken=False, text="", error=""); end = time.time() + 900
+            with self.lock: self.numbers += 1; n = self.numbers; self.open_chat[n] = w
+            try:
+                while not w["text"]:
+                    if self.stopping and not lent: raise Stopped
+                    if w["error"]: raise RuntimeError(w["error"])
+                    if time.time() > end: raise RuntimeError("It took longer than 15 minutes.")
+                    time.sleep(.1)
+            finally:
+                with self.lock: self.open_chat.pop(n, None)
+            return w["text"]
+    def chat_next(self):
+        """The next question for the open chat, waits up to 20 s. None when there is none."""
+        for _ in range(200):
+            with self.lock:
+                self.chat_heard = time.time()
+                for n, w in self.open_chat.items():
+                    if not w["taken"]: w["taken"] = True; return dict(n=n, from_guest_session=w["lent"], prompt=w["prompt"], pictures=w["pictures"])
+            time.sleep(.1)
+    def chat_said(self, n, text):  # False: nobody waits for it any more
+        with self.lock:
+            self.chat_heard = time.time()
+            if n not in self.open_chat or not isinstance(text, str) or not text.strip(): return False
+            self.open_chat[n]["text"] = text[:2_000_000]; return True
 
     # ---- keys: kept apart from the settings and never sent to the window ----
     def keys(self):
@@ -116,6 +150,7 @@ class Team:
     def way(self, kind, a):  # how this AI can be reached now: "cli", "api", "guest" or None
         if kind in self.remote: return "guest"
         if kind not in KINDS: return None
+        if kind == "chat": return "chat" if time.time() - self.chat_heard < 300 or any(w["taken"] for w in self.open_chat.values()) else None
         if KINDS[kind].get("exe") and self.find(KINDS[kind]["exe"])[0]: return "cli"
         if kind == "custom": return "api" if a.get("url") and a.get("model") else None
         return "api" if "url" in KINDS[kind] and self.keys().get(kind) else None
@@ -140,7 +175,7 @@ class Team:
                 self.used += 1
         self.changed(); a = self.settings(kind)
         if pictures: prompt += "\n\nPictures with this message, in this order:\n" + "\n".join(f"{i}. {name}" for i, (name, _) in enumerate(pictures, 1))
-        text = (lambda way, data: self.ask_guest(kind, prompt, data) if way == "guest" else self.ask_program(kind, a, prompt, data) if way == "cli" else self.ask_web(kind, a, prompt, data))(self.way(kind, a), [data for _, data in pictures])
+        text = (lambda way, data: self.ask_guest(kind, prompt, data) if way == "guest" else self.ask_chat(prompt, data) if way == "chat" else self.ask_program(kind, a, prompt, data) if way == "cli" else self.ask_web(kind, a, prompt, data))(self.way(kind, a), [data for _, data in pictures])
         if self.stopping: raise Stopped
         if not text.strip(): raise RuntimeError("It gave no answer.")
         return text
