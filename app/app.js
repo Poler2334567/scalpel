@@ -16,8 +16,8 @@ function showWho(n) { who = n || 'AI'; document.querySelectorAll('.ai').forEach(
 document.documentElement.dataset.theme = cfg.settings.theme; showWho(cfg.who);
 
 // ---- scene ----
-const r = new T.WebGLRenderer({antialias: true, preserveDrawingBuffer: true});
-r.setPixelRatio(Math.min(devicePixelRatio, 2)); r.toneMapping = T.ACESFilmicToneMapping; r.toneMappingExposure = .62; view.prepend(r.domElement);
+const r = new T.WebGLRenderer({antialias: true});
+const SHARP = Math.min(devicePixelRatio, 2); r.setPixelRatio(SHARP); r.toneMapping = T.ACESFilmicToneMapping; r.toneMappingExposure = .62; view.prepend(r.domElement);
 function studio() {
   const s = new T.Scene(); s.background = new T.Color(tint('bg')); s.environment = room; s.environmentIntensity = .55;
   s.add(new T.HemisphereLight(0xe6eeff, 0x5a5148, .9));
@@ -28,8 +28,14 @@ const room = new T.PMREMGenerator(r).fromScene(new RoomEnvironment(), .04).textu
 const cam = new T.PerspectiveCamera(30, 1, .001, 50), ctl = new OrbitControls(cam, r.domElement); ctl.enableDamping = true;
 const HOME = V(-.62, .42, -.75).normalize(); cam.position.copy(HOME); // never on the target, or there is no direction to look in
 let until = 0; const wake = () => until = performance.now() + 700; // draw only while something moves, to leave the Mac's power alone
-ctl.addEventListener('change', wake); view.addEventListener('click', wake);
-const fit = () => { const w = view.clientWidth, h = view.clientHeight; cam.aspect = w / h; cam.updateProjectionMatrix(); r.setSize(w, h); wake(); };
+ctl.addEventListener('change', () => { wake(); turning = performance.now() + 150; }); view.addEventListener('click', wake);
+// While the camera turns and frames come late, draw at 70% of the resolution, and sharp again once it stops. late: how long to keep assuming this computer is too slow
+let turning = 0, late = 0, soft = false, gap = 16, lastFrame = 0, size = [1, 1];
+function pace(now) {
+  const g = now - lastFrame; lastFrame = now; if (g > 100) gap = 16; else if (!soft) { gap += (Math.min(g, 40) - gap) * .12; if (gap > 20) late = now + 30000; }
+  const want = now < turning && now < late; if (want !== soft) { soft = want; gap = 16; r.setPixelRatio(SHARP * (soft ? .7 : 1)); }
+}
+const fit = () => { const w = view.clientWidth, h = view.clientHeight; size = [w, h]; cam.aspect = w / h; cam.updateProjectionMatrix(); r.setSize(w, h); wake(); };
 new ResizeObserver(fit).observe(view); fit();
 let grid; function theme(t) { document.documentElement.dataset.theme = t; sc.background = new T.Color(tint('bg')); const old = grid; grid = new T.GridHelper(2, 40, tint('grid1'), tint('grid2')); if (old) { grid.position.copy(old.position); grid.visible = old.visible; sc.remove(old); old.dispose(); } sc.add(grid); wake(); }
 theme(cfg.settings.theme);
@@ -68,7 +74,7 @@ function measure(box, m) { // m turns the box with the object, so the numbers ar
   }
   setLines(rulers, pts); labels.forEach((l, i) => l.textContent = marks[i] ? (marks[i][1] * 1000).toFixed(1) + ' mm' : '');
 }
-const toScreen = p => { const q = p.clone().project(cam); return [(q.x + 1) / 2 * view.clientWidth, (1 - q.y) / 2 * view.clientHeight, q.z < 1]; };
+const toScreen = p => { const q = p.clone().project(cam); return [(q.x + 1) / 2 * size[0], (1 - q.y) / 2 * size[1], q.z < 1]; };
 
 // ---- things in the view ----
 // item: {id, kind: 'model' or a shape, ref, name, note, color, top, hole, variant, lock, guest, holder, body, base}
@@ -475,10 +481,13 @@ function showUpdate() {
   $('s_version').textContent = `You have version ${cfg.version}. ` + (dev ? 'This is the dev copy, so it does not update itself.' : {checking: 'Checking.', current: 'It is up to date.', available: `Version ${u.version} is available.`, downloading: `Downloading version ${u.version}.`, ready: `Version ${u.version} is ready. It installs when Scalpel closes.`}[u.state] || '');
   $('s_auto').parentElement.hidden = $('s_check').hidden = dev; $('s_check').disabled = ['checking', 'downloading', 'ready'].includes(u.state); $('s_install').hidden = !ready && !can; $('s_install').textContent = ready ? 'Restart now' : 'Install'; $('s_notes').textContent = u.error || (can || ready ? u.notes : '');
   $('news').hidden = dev || !(ready || can && !cfg.settings.auto_update) || later === u.state + u.version; $('n_text').textContent = ready ? `Scalpel ${u.version} is ready.` : `Scalpel ${u.version} is available.`; $('n_go').textContent = $('s_install').textContent;
-  $('s_dev').hidden = !dev; $('s_send').disabled = cfg.sending.busy; $('s_log').textContent = cfg.sending.busy ? 'Building and sending. This takes a minute or two.' : cfg.sending.log;
+  const s = cfg.sending, done = s.version && !s.busy, text = !done ? '' : s.ok ? `Version ${s.version} was sent. Other copies find it within about 30 minutes, or when they press Check now.` : `Version ${s.version} was not sent.`;
+  $('s_dev').hidden = !dev; $('s_send').disabled = s.busy; $('s_log').textContent = s.busy ? `Building and sending version ${s.version}. This takes a minute or two.` : text + (done && !s.ok ? '\n' + s.log : '');
+  if (done && s.ok && $('s_new').value === s.version) { $('s_new').value = s.version.replace(/\d+$/, n => +n + 1); $('s_changes').value = ''; }
+  $('n_go').hidden = dev; $('n_later').textContent = dev ? 'OK' : 'Later'; if (dev && done && later !== 'sent' + s.version + s.log) { $('news').hidden = false; $('n_text').textContent = text; } // also seen when Settings is closed
 }
 async function install() { if (cfg.update.state !== 'ready') return void await post('/update', {install: true}); if (timer) await flush(); await queue; if (app()) app().postMessage('restart'); else say('Close and reopen Scalpel to finish.'); }
-$('s_install').onclick = $('n_go').onclick = install; $('n_later').onclick = () => { later = cfg.update.state + cfg.update.version; $('news').hidden = true; };
+$('s_install').onclick = $('n_go').onclick = install; $('n_later').onclick = () => { later = cfg.settings.dev ? 'sent' + cfg.sending.version + cfg.sending.log : cfg.update.state + cfg.update.version; $('news').hidden = true; };
 $('s_check').onclick = () => post('/update', {install: cfg.settings.auto_update}); $('s_auto').onchange = async e => { if (await set({auto_update: e.target.checked})) { if (e.target.checked) post('/update', {install: true}); } else e.target.checked = cfg.settings.auto_update; showUpdate(); };
 const showTheme = () => document.querySelectorAll('[data-theme-name]').forEach(b => b.ariaPressed = b.dataset.themeName === cfg.settings.theme);
 document.querySelectorAll('[data-theme-name]').forEach(b => b.onclick = async () => { if (await set({theme: b.dataset.themeName})) { theme(cfg.settings.theme); showTheme(); } });
@@ -498,7 +507,7 @@ addEventListener('pagehide', () => timer && flush());
 // ---- every frame ----
 let cur = [200, 200];
 function frame() {
-  ctl.update(); if (goal || aim) wake(); if (performance.now() > until) return;
+  ctl.update(); if (goal || aim) wake(); const now = performance.now(); if (now > until) return; pace(now);
   if (goal) { cam.position.lerp(goal.p, .09); ctl.target.lerp(goal.t, .09); if (cam.position.distanceTo(goal.p) < goal.p.distanceTo(goal.t) * .002) goal = null; }
   const d = cam.position.distanceTo(ctl.target); cam.near = d / 200; cam.far = d * 50; cam.updateProjectionMatrix(); rulers.visible = showDims; r.render(sc, cam);
   labels.forEach((l, i) => { const m = marks[i], s = m && toScreen(m[0].clone()); l.hidden = !showDims || !m || !s[2]; if (m) l.style.transform = `translate(${s[0]}px,${s[1]}px) translate(-50%,-50%)`; });

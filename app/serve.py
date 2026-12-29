@@ -293,15 +293,16 @@ def updates():
     while True:
         look_for_update(settings["auto_update"]); time.sleep(1800)
 
-sending = dict(busy=False, log="")
+sending = dict(busy=False, log="", version="", ok=False)
 def send_update(version, notes):  # dev copy only: builds the Windows version and puts it on GitHub, where the other copies look
-    script = HERE.parent / "release.py"
+    script = HERE.parent / "release.py"; ok = False
     try:
         run = subprocess.run([sys.executable, str(script), version, "--publish"], input=notes, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, env=client("gh")[1])
         text = (run.stdout + run.stderr).strip()[-1500:]
-        if not run.returncode: VERSION["version"] = version
+        ok = not run.returncode
+        if ok: VERSION["version"] = version
     except (OSError, subprocess.TimeoutExpired) as e: text = f"Not sent: {e}"
-    with lock: sending.update(busy=False, log=text); mail["id"] += 1; lock.notify_all()
+    with lock: sending.update(busy=False, log=text, ok=ok); mail["id"] += 1; lock.notify_all()
 
 def watch():
     seen = None; first = True
@@ -388,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     with lock:
                         if sending["busy"]: error = "An update is already being sent."
-                        else: sending.update(busy=True, log=""); threading.Thread(target=send_update, args=(d["version"], str(d.get("notes", ""))), daemon=True).start()
+                        else: sending.update(busy=True, log="", version=d["version"], ok=False); mail["id"] += 1; lock.notify_all(); threading.Thread(target=send_update, args=(d["version"], str(d.get("notes", ""))), daemon=True).start()
             except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as e: error = f"It did not work: {e}"
             return self.answer(dict(error=error), 400 if error else 200)
         if url.path == "/edit":  # an AI: a JSON list of changes, see AGENTS.md
