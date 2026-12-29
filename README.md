@@ -22,6 +22,15 @@ They see pictures of the models and can read the project folder. You can turn th
 
 **Share my view** lets your connected AI see what you are looking at.
 
+## Cowork
+Two people can work in one project, each in their own Scalpel. One presses **Cowork**, then **Start a session**, and sends the code to the other, who enters it and waits to be let in. Both need the same version.
+
+- The guest sees and changes the host's models, layouts, code, messages and team. The host's settings, keys, updates and files outside the project stay closed.
+- The guest can share their own AIs with the team. Those run on the guest's computer, with the guest's login, plan or credits. They get text and pictures, but no access to the guest's files.
+- While a guest is connected, the host's team AIs have no full file access and no plugins.
+- The two windows connect directly and encrypted (WebRTC). The public PeerJS server helps them find each other with the first part of the code. The rest of the code is never sent, and both sides use it to check each other. Some strict networks do not allow a direct connection.
+- If both change the same layout at the same moment, the last save wins.
+
 ## Mac
 Needs Python 3, the Xcode command line tools, and `sculta` and `sculta-mcp` in `~/Library/Application Support/Scalpel/`. Run `mac/install.sh`. The Mac version does not update itself.
 
@@ -29,4 +38,4 @@ Needs Python 3, the Xcode command line tools, and `sculta` and `sculta-mcp` in `
 `python3 release.py 1.2.3` on a Mac with the .NET SDK. Add `--publish` to put it on GitHub, where installed copies find it.
 
 ## Included software
-sculta (MIT), three.js (MIT), meshoptimizer (MIT), Python (PSF licence) and Microsoft WebView2.
+sculta (MIT), three.js (MIT), meshoptimizer (MIT), PeerJS (MIT), Python (PSF licence) and Microsoft WebView2.

@@ -5,16 +5,23 @@ import {OrbitControls} from '/vendor/OrbitControls.js';
 import {TransformControls} from '/vendor/TransformControls.js';
 import {GLTFLoader} from '/vendor/GLTFLoader.js';
 import {RoomEnvironment} from '/vendor/RoomEnvironment.js';
+import {Host, guest, join, lend, atHome, pretty} from '/cowork.js';
 import {triangles, clean, toGlb, read, kindOf} from '/mesh.js';
 
 const $ = i => document.getElementById(i), view = $('view'), sleep = ms => new Promise(r => setTimeout(r, ms));
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z), press = (id, on) => $(id).ariaPressed = on;
-const ask = new URLSearchParams(location.search), main = !ask.has('open') && !ask.has('layout'); // only the main window shows builds of models it does not hold
+const ask = new URLSearchParams(location.search), me = Math.random().toString(36).slice(2), myName = () => localStorage.getItem('my name') || '', main = !ask.has('open') && !ask.has('layout'); // only the main window shows builds of models it does not hold
 
 // ---- settings that shape the page ----
+// A guest's window: ?join, with the code kept aside so it is not in the address. Joining comes first, because everything below already talks to the host
+const joinCode = sessionStorage.getItem('join') || ''; sessionStorage.removeItem('join');
+if (ask.has('join')) {
+  if (!joinCode) location.replace('/'); const own = await (await fetch('/settings')).json(); document.documentElement.dataset.theme = own.settings.theme; $('title').textContent = 'Joining'; $('sub').textContent = 'Waiting for your friend to let you in.';
+  try { await join(joinCode, myName(), own.version); guest.theme = own.settings.theme; } catch (e) { sessionStorage.setItem('join failed', e.message || String(e)); location.replace('/'); await new Promise(() => {}); }
+}
 let cfg = await (await fetch('/settings')).json(), who = ''; const PROJECT = cfg.project, tint = n => getComputedStyle(document.documentElement).getPropertyValue('--' + n).trim();
 function showWho(n) { who = n || 'AI'; document.querySelectorAll('.ai').forEach(e => e.textContent = who); }
-document.documentElement.dataset.theme = cfg.settings.theme; showWho(cfg.who);
+if (guest.on) cfg.settings.theme = guest.theme; document.documentElement.dataset.theme = cfg.settings.theme; showWho(cfg.who);
 
 // ---- scene ----
 const r = new T.WebGLRenderer({antialias: true});
@@ -254,9 +261,9 @@ function flush(rename) {
   return queue = queue.then(async () => {
     const kept = items.filter(i => !i.guest); if (!layoutName && !kept.length) return;
     const was = layoutName, name = typeof rename === 'string' ? rename : was, body = JSON.stringify({how_to_read: READ, items: kept.map(forAI)}, null, 1);
-    const a = await (await fetch(`/layout?name=${encodeURIComponent(name)}&was=${encodeURIComponent(was)}`, {method: 'POST', body})).json();
+    const a = await (await fetch(`/layout?name=${encodeURIComponent(name)}&was=${encodeURIComponent(was)}&by=${me}`, {method: 'POST', body})).json();
     if (a.error) return note(a.error, true);
-    layoutName = a.name; if (!main) history.replaceState(null, '', '/?layout=' + encodeURIComponent(layoutName)); showName(); heading(); note(`Saved as ${layoutName}. Your AI can read it.`);
+    layoutName = a.name; if (!main && !guest.on) history.replaceState(null, '', '/?layout=' + encodeURIComponent(layoutName)); showName(); heading(); note(`Saved as ${layoutName}. Your AI can read it.`);
   }).catch(e => note('Not saved: ' + e, true));
 }
 function note(text, bad) { $('foot').className = bad ? 'bad' : ''; $('foot').textContent = text; }
@@ -283,7 +290,7 @@ async function openMenu() {
   $('saved').replaceChildren(...l.layouts.map(y => card(y.name, `${y.count} objects, ${when(y.changed)}`, () => choose({layout: y.name, title: y.name}))));
   if (!l.layouts.length) $('saved').textContent = 'None yet. One is saved as soon as you add or move something.';
   for (const [m, img] of pics) { // pictures are made once per version of a model
-    const key = 'pic2:' + m.id, old = JSON.parse(localStorage.getItem(key) || 'null');
+    const key = (guest.on ? 'guest pic:' : 'pic2:') + m.id, old = JSON.parse(localStorage.getItem(key) || 'null');
     if (old?.changed === m.changed) { img.src = old.src; continue; }
     try { const src = portrait(await load(m.id)); img.src = src; localStorage.setItem(key, JSON.stringify({changed: m.changed, src})); } catch (e) { img.alt = 'No picture'; }
     if (!$('lib').open) return;
@@ -312,7 +319,7 @@ function showCode(src, name) { codeName = name; filmed = src; showName(); $('cod
 // The code of one model, to edit. While the AI's build plays, the lines being typed show instead, unless there are unsaved changes. The user's own save leaves the editor open.
 let mySave = '', filmed = ''; // the code saved here last, and the code that is playing
 let code = null; // {id, was: the file as opened, previous, made_from}
-const dirty = () => !!code && $('src').value !== code.was, draft = id => 'draft:' + id;
+const dirty = () => !!code && $('src').value !== code.was, draft = id => (guest.on ? 'guest draft:' : 'draft:') + id;
 function codePane() { const film = !!playing && !dirty() && filmed !== mySave; $('code').hidden = showing !== 'code' || !film; $('edit').hidden = showing !== 'code' || film; showName(); }
 function codeState() {
   const n = $('src').value.split('\n').length; if (+$('nums').dataset.n !== n) { $('nums').dataset.n = n; $('nums').textContent = Array.from({length: n}, (_, i) => i + 1).join('\n'); }
@@ -455,11 +462,12 @@ function photo(p) {
   const W = view.clientWidth, H = view.clientHeight, k = Math.min(1, 1400 / W), c = document.createElement('canvas'); c.width = W * k; c.height = H * k; const x = c.getContext('2d'); x.scale(k, k); x.drawImage(r.domElement, 0, 0, W, H);
   x.beginPath(); p.forEach(q => x.lineTo(...q)); x.closePath(); x.lineWidth = 3; x.lineJoin = 'round'; x.strokeStyle = '#ff7a33'; x.stroke(); return c.toDataURL('image/jpeg', .88);
 }
-let heard = 0;
+let heard = 0; const pics = new Map(), letterPic = id => { if (!pics.has(id)) pics.set(id, fetch('/message.jpg?id=' + id).then(r => r.blob()).then(b => URL.createObjectURL(b))); return pics.get(id); };
+const writer = n => !guest.on ? n : n === 'You' ? guest.host : n === guest.name ? 'You' : n; // the host's 'You' is somebody else for a guest
 async function loadMail() {
   const {messages: a, listening, who: n} = await (await fetch('/messages')).json(), box = $('letters'), mine = a[a.length - 1];
   showWho(n); if (showing === 'message') showName();
-  box.replaceChildren(...a.slice(-60).map(l => { const d = document.createElement('div'), t = document.createElement('span'); d.className = l.sender; if (l.picture) { const img = new Image(); img.alt = 'Highlighted area'; img.src = '/message.jpg?id=' + l.id; img.onload = () => box.scrollTop = box.scrollHeight; d.append(img); } t.textContent = l.text; const s = document.createElement('small'); s.textContent = (l.sender === 'user' ? 'You, ' : (l.who || who) + ', ') + when(l.at); d.append(t, s); return d; })); box.scrollTop = box.scrollHeight;
+  box.replaceChildren(...a.slice(-60).map(l => { const d = document.createElement('div'), t = document.createElement('span'); d.className = l.sender; if (l.picture) { const img = new Image(); img.alt = 'Highlighted area'; letterPic(l.id).then(u => img.src = u); img.onload = () => box.scrollTop = box.scrollHeight; d.append(img); } t.textContent = l.text; const s = document.createElement('small'); s.textContent = (l.sender === 'user' ? writer((l.who || '').split(' (guest')[0] || (guest.on ? guest.host : 'You')) : l.who || who) + ', ' + when(l.at); d.append(t, s); return d; })); box.scrollTop = box.scrollHeight;
   const said = a.filter(l => l.sender !== 'user').length; if (said > heard && showing !== 'message' && loadMail.ready) $('tabmessage').textContent = 'Message (new)'; heard = said; loadMail.ready = true;
   $('m_state').textContent = mine?.sender === 'user' && mine.read ? `${who} has your message.` : listening ? `${who} is listening.` : `${who} is not listening right now. Your messages are saved here. Tell your AI: wait for messages from Scalpel.`;
 }
@@ -629,10 +637,10 @@ const el = (tag, text = '', props = {}) => Object.assign(document.createElement(
 const agentSet = id => ({on: false, model: '', effort: '', copies: 1, plugins: false, subagents: false, access: 'project', url: '', ...teamSet().agents[id]});
 const blindText = a => agentSet(a.id).access === 'none' ? `${a.title} has no access to your files, so it cannot see the models. What it makes may be inaccurate.` : a.blind ? `${a.title} cannot see pictures with this model. What it makes may be inaccurate.` : '';
 async function loadTeam() {
-  crew = await (await fetch('/team')).json(); const on = crew.agents.filter(a => agentSet(a.id).on), warn = on.map(blindText).filter(Boolean), end = $('t_log').scrollHeight - $('t_log').scrollTop - $('t_log').clientHeight < 60;
+  crew = await (await fetch('/team')).json(); const on = crew.agents.filter(a => a.remote || agentSet(a.id).on), warn = on.map(blindText).filter(Boolean), end = $('t_log').scrollHeight - $('t_log').scrollTop - $('t_log').clientHeight < 60;
   $('t_warn').hidden = !warn.length; $('t_warn').className = 'warn'; $('t_warn').textContent = warn.join('\n');
   $('t_jobs').replaceChildren(...crew.jobs.map(j => { const d = el('div'); d.append(el('b', nice(j.model)), el('small', j.who), el('span', j.state)); d.title = j.note; return d; }));
-  $('t_log').replaceChildren(...crew.log.map(l => { const d = el('div', '', {className: l.who === 'You' ? 'you' : l.kind}); if (!['saved', 'info'].includes(l.kind)) d.append(el('b', l.who)); d.append(el('span', l.kind === 'saved' ? `${l.who}: ${l.text}` : l.text)); return d; })); if (end) $('t_log').scrollTop = $('t_log').scrollHeight;
+  $('t_log').replaceChildren(...crew.log.map(l => { const d = el('div', '', {className: l.kind === 'user' && writer(l.who) === 'You' ? 'you' : l.kind}); if (!['saved', 'info'].includes(l.kind)) d.append(el('b', l.kind === 'user' ? writer(l.who) : l.who)); d.append(el('span', l.kind === 'saved' ? `${l.who}: ${l.text}` : l.text)); return d; })); if (end) $('t_log').scrollTop = $('t_log').scrollHeight;
   if (crew.log.length > lines && showing !== 'team' && loadTeam.ready) $('tabteam').textContent = 'Team (new)'; lines = crew.log.length; loadTeam.ready = true;
   $('t_send').textContent = crew.running ? 'Send' : 'Start'; $('t_stop').hidden = !crew.running; $('t_stop').disabled = crew.stopping; $('t_text').placeholder = crew.running ? 'Say something to the team' : 'What should the team build?';
   $('t_state').textContent = crew.running ? `${crew.stopping ? 'Stopping.' : 'Working.'} ${crew.used} of at most ${crew.calls} questions used.` : on.length ? 'Team: ' + on.map(a => a.title + (a.ready ? '' : ' (not ready)')).join(', ') : 'Choose your AIs in Team settings first.';
@@ -649,7 +657,7 @@ const entry = (label, value, props, save) => { const l = el('label', label), i =
 const FULL = a => `${a.title} will be able to ${a.cli ? 'open, change and delete any file your account can, and run commands' : 'read any file your account can'}. It may make mistakes, and files it opens are sent to the company behind it, which can include passwords and private photos. A backup brings files back, but it cannot take back what was sent.`;
 function showAgents() {
   $('g_agents').replaceChildren(...crew.agents.map(a => {
-    const s = agentSet(a.id), d = el('div'), top = el('div', '', {className: 'row'}), again = p => p.then(ok => { if (ok) showAgents(); return ok; }); top.append(tick(a.title, s.on, v => again(saveAgent(a.id, {on: v}))), el('small', a.ready ? 'Ready' : 'Needs ' + a.needs)); d.append(top); d.dataset.agent = a.id;
+    const s = agentSet(a.id), d = el('div'), top = el('div', '', {className: 'row'}), again = p => p.then(ok => { if (ok) showAgents(); return ok; }); if (a.remote) { d.append(el('b', a.title), el('p', 'Shared by your guest. It runs on their computer.')); return d; } top.append(tick(a.title, s.on, v => again(saveAgent(a.id, {on: v}))), el('small', a.ready ? 'Ready' : 'Needs ' + a.needs)); d.append(top); d.dataset.agent = a.id;
     if (a.hint) d.append(el('p', a.hint)); if (!s.on && a.ready) return d;
     const g = el('div', '', {className: 'pair'}); g.append(entry('Model', s.model, {placeholder: a.model || 'its own default', maxLength: 200}, v => again(saveAgent(a.id, {model: v}))), pickOne('Thinking level', s.effort, [['', 'its own default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Very high'], ['max', 'Highest']], v => saveAgent(a.id, {effort: v})));
     g.append(pickOne('Files it can use', s.access, [['none', 'None: it works blind'], ['project', 'Project folder, read only'], ['full', 'Everything on this computer']], async (v, box) => { if (v === 'full' && !await sure(`Give ${a.title} full access to your files?`, FULL(a), 'Yes, give full access')) { box.value = s.access; return; } await again(saveAgent(a.id, {access: v})); }));
@@ -660,21 +668,52 @@ function showAgents() {
     if (a.has_key) more.append(el('button', 'Forget the key', {onclick: async () => { await post('/key', {id: a.id, key: ''}); await loadTeam(); showAgents(); }})); d.append(more);
     const w = blindText(a); if (w) d.append(el('p', w, {className: 'warn'})); if (s.access === 'full') d.append(el('p', 'It has full access to your files.', {className: 'warn'})); return d;
   }));
-  const t = teamSet(); $('g_lead').replaceChildren(new Option('The first one that is ready', ''), ...crew.agents.map(a => new Option(a.title, a.id))); $('g_lead').value = t.lead; for (const n of ['parallel', 'rounds', 'review', 'calls']) $('g_' + n).value = t[n]; $('g_change_existing').checked = t.change_existing;
+  const t = teamSet(); $('g_lead').replaceChildren(new Option('The first one that is ready', ''), ...crew.agents.filter(a => !a.remote).map(a => new Option(a.title, a.id))); $('g_lead').value = t.lead; for (const n of ['parallel', 'rounds', 'review', 'calls']) $('g_' + n).value = t[n]; $('g_change_existing').checked = t.change_existing;
 }
 $('g_lead').onchange = e => saveTeam({lead: e.target.value}); $('g_change_existing').onchange = e => saveTeam({change_existing: e.target.checked}); for (const n of ['parallel', 'rounds', 'review', 'calls']) $('g_' + n).onchange = async e => { if (!await saveTeam({[n]: +e.target.value})) e.target.value = teamSet()[n]; };
 document.querySelector('[data-page=team]').addEventListener('click', async () => { await loadTeam(); showAgents(); });
-$('t_set').onclick = async () => { await $('opensettings').onclick(); document.querySelector('[data-page=team]').click(); };
+$('t_set').onclick = async () => { if (guest.on) return $('cowork').onclick(); await $('opensettings').onclick(); document.querySelector('[data-page=team]').click(); };
+
+// ---- cowork ----
+// The other one saved the layout that is open here. Not while something is being dragged, and undo starts afresh so it cannot take back their work
+let following = Promise.resolve();
+function follows(name) { following = following.then(async () => { while (giz.dragging || playing || timer) await sleep(100); await queue; const r = await fetch('/layout?name=' + encodeURIComponent(name)); if (!r.ok) return; const data = await r.json(); if (timer || giz.dragging) return; layoutName = name; const typing = document.activeElement?.matches?.('input,textarea') ? document.activeElement : null; await restore(JSON.stringify(data.items.map(d => d.window))); past = []; future = []; $('undo').disabled = true; settle(); if (typing?.isConnected) typing.focus(); showName(); }).catch(e => note('The other change could not be shown: ' + e, true)); }
+let host = null, withThem = false, shown = '', people = [], askLine = Promise.resolve();
+const coSay = (t, bad) => { $('co_state').textContent = t || ''; $('co_state').className = bad ? 'bad' : ''; }, others = () => guest.on ? [guest.host] : host?.people.map(p => p.name) || [];
+function coShow() {
+  const hosting = !!host?.on; $('co_start').hidden = hosting || guest.on; $('co_hosting').hidden = !hosting; $('co_guest').hidden = !guest.on; if (hosting) { $('co_show').value = pretty(host.code); $('co_people').textContent = host.people.length ? 'Here now: ' + host.people.map(p => p.name + (p.agents.length ? ` with ${p.agents.map(a => a.title.split(' (')[0]).join(', ')}` : '')).join('; ') : 'Nobody has joined yet.'; }
+  const o = others(); $('cowork').textContent = guest.on ? `In ${guest.host}'s project` : hosting ? o.length ? 'Cowork: ' + o.length : 'Cowork: waiting' : 'Cowork'; $('cowork').classList.toggle('go', guest.on || hosting); $('with').hidden = !o.length; $('with').textContent = 'Follow ' + (o[0] || ''); if (!o.length) setWith(false); if (guest.on) $('co_used').textContent = `${guest.asked} answered so far.`;
+}
+const setWith = on => { withThem = on; press('with', on); }; $('with').onclick = () => { setWith(!withThem); if (withThem) { setFollow(false); shown = ''; } }; ctl.addEventListener('start', () => setWith(false)); r.domElement.addEventListener('wheel', () => setWith(false), {passive: true});
+async function hear(name, d) { // where the other one looks
+  if (!withThem || name !== others()[0] || !Array.isArray(d.look) || d.look.length !== 6 || !d.look.every(Number.isFinite)) return; const [a, b, c, x, y, z] = d.look; goal = null; cam.position.set(a, b, c); ctl.target.set(x, y, z); ctl.update(); wake();
+  if (typeof d.layout === 'string' && d.layout && d.layout !== layoutName && d.layout !== shown && !playing) { shown = d.layout; await openLayout(d.layout).catch(() => {}); setWith(true); }
+}
+let lookSent = ''; setInterval(() => { if (!others().length || withThem) return; const look = [...cam.position.toArray(), ...ctl.target.toArray()].map(n => +n.toFixed(4)), d = {look, layout: layoutName}, t = JSON.stringify(d); if (t === lookSent) return; lookSent = t; guest.on ? guest.link.tell(d) : host.tell(d); }, 120);
+$('cowork').onclick = async () => { $('co_name').value = myName(); coSay(''); coShow(); $('co').showModal(); if (guest.on) await lendList(); }; $('co_close').onclick = () => $('co').close(); $('co_name').onchange = e => localStorage.setItem('my name', e.target.value.trim());
+const needName = () => { if ($('co_name').value.trim()) { localStorage.setItem('my name', $('co_name').value.trim()); return true; } coSay('Write your name first.', true); $('co_name').focus(); return false; };
+const letIn = name => askLine = askLine.catch(() => {}).then(async () => { while ($('sure').open) await sleep(200); return sure(`Let ${name} in?`, `${name} has your code. They will see and can change the models, layouts, code and messages in this project, and give tasks to your AI team, which uses your plan or credits. Models and pictures also go to the AIs they share. While they are here your team AIs have no full file access and no plugins. If an AI of yours listens to the Message tab, it can read what they write there.`, 'Let them in'); });
+$('co_host').onclick = async () => { if (!needName()) return; $('co_host').disabled = true; coSay('Starting.'); host = new Host(myName(), cfg.version, letIn, t => { coShow(); lookSent = ''; if (t) note(t); }, hear); try { await host.start(); coSay(''); } catch (e) { host = null; coSay('It could not start: ' + e.message, true); } $('co_host').disabled = false; coShow(); };
+$('co_copy').onclick = () => { $('co_show').select(); document.execCommand('copy'); coSay('Copied.'); }; $('co_stop').onclick = async () => { const h = host; host = null; await h.stop(); coSay('The session has ended.'); coShow(); };
+$('co_join').onclick = async () => { if (!needName()) return; const code = $('co_code').value; if (code.toUpperCase().replace(/[^A-Z0-9]/g, '').length !== 20) return coSay('A code has 20 letters and numbers.', true); if (timer) await flush(); await queue; sessionStorage.setItem('join', code); location.href = '/?join'; };
+$('co_leave').onclick = () => location.href = '/'; $('co_most').onchange = e => guest.most = Math.max(1, +e.target.value || 40);
+async function lendList() { const c = await (await atHome('/team')).json(); $('co_agents').replaceChildren(...c.agents.filter(a => a.ready && !a.remote).map(a => tick(a.title, guest.agents.some(g => g.id === a.id), on => { lend(on ? [...guest.agents, {id: a.id, title: a.title}] : guest.agents.filter(g => g.id !== a.id)); }))); if (!$('co_agents').children.length) $('co_agents').textContent = 'None of your AIs is ready. Set them up in Settings in your own project first.'; }
+if (guest.on) {
+  for (const id of ['opensettings', 'share', 'asknew']) $(id).hidden = true; $('t_set').textContent = 'Share my AIs'; guest.notice = d => hear(guest.host, d); guest.changed = coShow; setWith(true);
+  guest.ended = () => { note(`The session with ${guest.host} has ended.`, true); sessionStorage.setItem('join failed', `The session with ${guest.host} has ended.`); setTimeout(() => location.replace('/'), 2500); }; if (guest.lost) guest.ended();
+}
+coShow(); if (guest.on) setWith(true); const failed = sessionStorage.getItem('join failed'); if (failed && !guest.on) { sessionStorage.removeItem('join failed'); $('co_name').value = myName(); $('co').showModal(); coSay(failed, true); }
 
 // ---- start, then wait for new versions ----
 $('title').textContent = 'Nothing open'; $('sub').textContent = 'Press Models or Add shape, or ask your AI to model something. Connect it in Settings.'; await library();
 if (ask.has('open')) await addFirst(ask.get('open')); else if (ask.has('layout')) await openLayout(ask.get('layout'));
 async function addFirst(ref) { const i = put({kind: 'model', ref, guest: true}, await load(ref)); last = snap(); settle(); listItems(); refresh(); heading(); look(boxOf(i.holder), 1.15, HOME); note('Opened by itself. Add or move something to start a layout.'); }
-const me = Math.random().toString(36).slice(2); let v = -1, s = 0, e = 0, m = 0, first = true, seenSource = '';
+let v = -1, s = 0, e = 0, m = 0, n = 0, first = true, seenSource = '';
 for (;;) {
   try {
-    const st = await (await fetch(`/state?v=${v}&s=${s}&e=${e}&m=${m}&w=${me}&layout=${encodeURIComponent(layoutName)}`)).json();
-    if (first) { first = false; v = st.version; s = st.shot.id; e = st.edit?.id || 0; m = st.mail; await loadMail(); await loadTeam(); seenSource = st.file + st.source; continue; } { if (st.edit?.id > e) { e = st.edit.id; await aiEdits(st.edit); } if (st.shot.id > s) { s = st.shot.id; await picture(st.shot.view); } }
+    const st = await (await fetch(`/state?v=${v}&s=${s}&e=${e}&m=${m}&n=${n}&w=${me}&layout=${encodeURIComponent(layoutName)}`)).json();
+    if (first) { first = false; v = st.version; s = st.shot.id; e = st.edit?.id || 0; m = st.mail; n = st.news.id; await loadMail(); await loadTeam(); seenSource = st.file + st.source; continue; } { if (st.edit?.id > e) { e = st.edit.id; await aiEdits(st.edit); } if (st.shot.id > s) { s = st.shot.id; await picture(st.shot.view); } }
+    if (st.news.id > n) { n = st.news.id; if (st.news.by !== me && layoutName && [st.news.name, st.news.was].includes(layoutName)) follows(st.news.name); }
     if (st.mail !== m) { m = st.mail; cfg.update = st.update; cfg.sending = st.sending; showUpdate(); await loadMail(); await loadTeam(); }
     if (st.version == v) continue; v = st.version; const ref = st.file.replace('.sculta', ''), here = items.some(i => i.ref === ref) || fittedOn(ref).length > 0;
     if (!main && !here) { seenSource = st.file + st.source; continue; } // other windows only follow later changes to models they hold

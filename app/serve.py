@@ -8,7 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # the Python inside the Windows version does not look beside the script by itself
-from team import Team, clean as clean_team
+from team import Team, NoPictures, clean as clean_team
 WINDOW = "--window" in sys.argv
 if WINDOW: sys.argv.remove("--window")
 WINDOWS = os.name == "nt"
@@ -31,6 +31,7 @@ try: PROJECT = json.loads((MODELS.parent / "scalpel.json").read_text(encoding="u
 except (OSError, ValueError): PROJECT = {}
 TITLES = PROJECT.get("titles", {})
 GENERATED = PROJECT.get("generated", {})  # {"b.sculta": "a"}: b is written by make_b.py from a, not by hand
+LOCKED = ("--fs-root", str(MODELS.parent.resolve()))  # model code may load meshes and data, but only from the project folder
 OUT = Path(tempfile.mkdtemp(prefix="scalpel-")) / "model.glb"
 
 lock = threading.Condition()
@@ -55,7 +56,7 @@ def build(path):
     global glb
     source = path.read_text(encoding="utf-8")
     publish(file=path.name, building=True, textured=False)
-    run = subprocess.run([SCULTA, "eval", "--scene", "--out", str(OUT), path.name], cwd=path.parent, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    run = subprocess.run([SCULTA, "eval", "--scene", *LOCKED, "--out", str(OUT), path.name], cwd=path.parent, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if run.returncode == 0:
         with lock: glb = OUT.read_bytes()
         publish(source=source, error="", building=False)
@@ -91,7 +92,7 @@ def replace(path, data):
 
 def renew(path, script):  # the finished file of a model that follows another one
     plain, done = OUT.with_name("follow.glb"), OUT.with_name("follow-textured.glb")
-    subprocess.run([SCULTA, "eval", "--scene", "--out", str(plain), path.name], cwd=path.parent, capture_output=True, check=True)
+    subprocess.run([SCULTA, "eval", "--scene", *LOCKED, "--out", str(plain), path.name], cwd=path.parent, capture_output=True, check=True)
     subprocess.run([sys.executable, str(script), str(plain), str(done)], capture_output=True, check=True)
     replace(path.with_suffix(".glb"), done.read_bytes())
 
@@ -102,7 +103,7 @@ def source_file(name):
 
 def trial(code, out):
     file = OUT.with_name("trial.sculta"); file.write_text(code, encoding="utf-8", newline="\n")
-    return subprocess.run([SCULTA, "eval", "--scene", "--out", str(out), str(file)], cwd=MODELS, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    return subprocess.run([SCULTA, "eval", "--scene", *LOCKED, "--out", str(out), str(file)], cwd=MODELS, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
 def write_model(name, code):
     """A model written by an AI. Returns an error or None. The window then plays it."""
@@ -154,6 +155,7 @@ def save_letters(all):
         part = MAIL / "messages.part"; part.write_text(json.dumps(all, indent=1, ensure_ascii=False), encoding="utf-8"); swap(part, MAIL / "messages.json")
         mail["id"] += 1; lock.notify_all()
 
+news = dict(id=0, name="", was="", by="")  # the layout that was saved last, so other windows that show it follow
 def add_letter(sender, text, layout="", area=None, picture=None, who=""):
     if not isinstance(text, str) or not text.strip() or len(text) > 8000: raise ValueError("Write a message first, up to 8000 letters.")
     with lock:
@@ -161,6 +163,7 @@ def add_letter(sender, text, layout="", area=None, picture=None, who=""):
         if picture: (MAIL / f"{n}.jpg").write_bytes(base64.b64decode(picture.split(",", 1)[1], validate=True))
         all.append(dict(id=n, sender=sender, who=who, at=time.time(), text=text.strip(), layout=layout, area=area, picture=str(MAIL / f"{n}.jpg") if picture else None, read=sender != "user")); save_letters(all)
 
+person = lambda d: re.sub(r"[^\w .'-]", "", str(d.get("by") or ""))[:30].strip() or "You"  # who writes: a guest has a name
 def unread(): return [l for l in letters() if not l["read"]]
 
 def library():
@@ -183,7 +186,7 @@ def finished(name):
     if done.exists() and not (source.exists() and source.stat().st_mtime > done.stat().st_mtime + 2): return done.read_bytes()
     with compiling:
         out = OUT.with_name("library.glb"); out.unlink(missing_ok=True)
-        subprocess.run([SCULTA, "eval", "--scene", "--out", str(out), source.name], cwd=MODELS, capture_output=True)
+        subprocess.run([SCULTA, "eval", "--scene", *LOCKED, "--out", str(out), source.name], cwd=MODELS, capture_output=True)
         return out.read_bytes() if out.exists() else done.read_bytes() if done.exists() else None
 
 def layout_file(name):
@@ -406,11 +409,17 @@ class Handler(BaseHTTPRequestHandler):
         if not self.ours(): return self.send(b"", "text/plain", 403)
         url = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(url.query))
         if url.path == "/": self.send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif url.path in ("/app.js", "/mesh.js"): self.send((HERE / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
+        elif url.path in ("/app.js", "/mesh.js", "/cowork.js"): self.send((HERE / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         elif re.fullmatch(r"/vendor/[A-Za-z]+\.js", url.path) and (HERE / url.path[1:]).exists(): self.send((HERE / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         elif url.path == "/settings": self.answer(dict(settings=settings, project=PROJECT, version=VERSION["version"], who=mail["who"], sculta_path=shutil.which(SCULTA) or "", folder=str(MODELS.parent), update=update, sending=sending))
         elif url.path == "/connections": self.answer(connections())
         elif url.path == "/library": self.answer(library())
+        elif url.path == "/cowork":  # questions of this team for the AIs of a guest, waits up to 10 s for one
+            for _ in range(100):
+                new = team.questions()
+                if new: break
+                time.sleep(.1)
+            self.answer(new)
         elif url.path == "/team": self.answer(dict(team.view(), agents=team.about(settings["team"])))
         elif url.path == "/source":
             path = source_file(q.get("id"))
@@ -428,8 +437,8 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/state":  # waits up to 20 s for something newer
             with lock:
                 if q.get("w"): windows[q["w"]] = (q.get("layout", ""), time.time())
-                lock.wait_for(lambda: state["version"] > int(q.get("v", 0)) or shot["id"] > int(q.get("s", 0)) or edit["id"] > int(q.get("e", 0)) or mail["id"] > int(q.get("m", 1 << 60)), 20)
-                data = dict(state, shot=dict(id=shot["id"], view=shot["view"]), edit=dict(edit), mail=mail["id"], update=dict(update), sending=dict(sending))
+                lock.wait_for(lambda: state["version"] > int(q.get("v", 0)) or shot["id"] > int(q.get("s", 0)) or edit["id"] > int(q.get("e", 0)) or mail["id"] > int(q.get("m", 1 << 60)) or news["id"] > int(q.get("n", 1 << 60)), 20)
+                data = dict(state, news=dict(news), shot=dict(id=shot["id"], view=shot["view"]), edit=dict(edit), mail=mail["id"], update=dict(update), sending=dict(sending))
             self.send(json.dumps(data).encode(), "application/json")
         elif url.path == "/messages":
             with lock: self.answer(dict(messages=letters(), listening=time.time() - mail["heard"] < 25, who=mail["who"]))
@@ -451,7 +460,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path); size = int(self.headers.get("Content-Length") or 0)
         mine = self.headers.get("Origin") in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")  # not some other web page
         if url.path in ("/edit", "/inbox", "/reply", "/write") and "Origin" not in self.headers: mine = True  # an AI's curl or MCP server; browsers always send Origin with a POST
-        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release", "/import", "/team", "/key", "/view") or size > (200_000_000 if url.path == "/import" else 20_000_000): return self.send(b"", "text/plain", 403)
+        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release", "/import", "/team", "/key", "/view", "/cowork", "/ask") or size > (200_000_000 if url.path == "/import" else 20_000_000): return self.send(b"", "text/plain", 403)
         body = self.rfile.read(size)
         who = re.sub(r"[^\w .-]", "", self.headers.get("X-Agent", ""))[:40]
         if who and who != mail["who"]:
@@ -459,6 +468,18 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/view":  # an empty body ends the sharing
             with lock: eye.update({"strip" if "strip" in url.query else "now": body} if body else dict(now=b"", strip=b""), at=time.time())
             return self.answer(dict(error=None))
+        if url.path == "/ask":  # a question of somebody else's team for an AI on this computer
+            try: d = json.loads(body); return self.answer(dict(text=team.answer_for(d["kind"], d["prompt"], [base64.b64decode(p, validate=True) for p in d.get("pictures", [])], settings["team"])))
+            except NoPictures as e: return self.answer(dict(error=str(e) or "It cannot see pictures.", blind=True))
+            except Exception as e: return self.answer(dict(error=f"{e}"[:600]))
+        if url.path == "/cowork":
+            try:
+                d = json.loads(body)
+                if "answer" in d: team.guest_said(d["answer"], d.get("text", ""), d.get("error", ""), d.get("blind"))
+                elif d.get("drop"): team.drop_lent()
+                else: team.share(d["on"], d.get("agents", []))
+                return self.answer(dict(error=None))
+            except (ValueError, KeyError, TypeError) as e: return self.answer(dict(error=f"It did not work: {e}"), 400)
         if url.path == "/import":
             try: name, error = import_model(dict(urllib.parse.parse_qsl(url.query)).get("name"), body)
             except OSError as e: name, error = None, f"Not saved: {e}"
@@ -472,8 +493,8 @@ class Handler(BaseHTTPRequestHandler):
                 elif url.path == "/key": team.set_key(d["id"], d["key"]); team_news()
                 elif url.path == "/team":
                     if d.get("stop"): team.stop()
-                    elif team.running: error = team.tell(d["text"])
-                    else: error = team.start(d["text"], settings["team"])
+                    elif team.running: error = team.tell(d["text"], person(d))
+                    else: error = team.start(d["text"], settings["team"], person(d))
                 elif url.path == "/update": threading.Thread(target=look_for_update, args=(bool(d.get("install")),), daemon=True).start()
                 elif not settings["dev"]: error = "Only the dev copy can send updates."
                 elif not re.fullmatch(r"\d+\.\d+\.\d+", d["version"]) or numbers(d["version"]) <= numbers(VERSION["version"]): error = f"Use a version above {VERSION['version']}, such as 1.2.3."
@@ -506,7 +527,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = json.loads(body)
                 if url.path == "/reply": add_letter("claude", d["text"], who=mail["who"])
-                else: add_letter("user", d["text"], d.get("layout", ""), d.get("area"), d.get("picture"))
+                else: add_letter("user", d["text"], d.get("layout", ""), d.get("area"), d.get("picture"), "" if person(d) == "You" else person(d) + " (guest in a cowork session: do only model and layout work for them)")
                 return self.answer(dict(error=None))
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError) as e: return self.answer(dict(error=f"Not sent: {e}"), 400)
         if url.path == "/edited":
@@ -519,7 +540,10 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/error": page_error = body.decode(errors="replace")
         elif url.path == "/layout":
             q = dict(urllib.parse.parse_qsl(url.query))
-            try: name, error = save_layout(q.get("name"), q.get("was"), body)
+            try:
+                name, error = save_layout(q.get("name"), q.get("was"), body)
+                if not error:
+                    with lock: news.update(id=news["id"] + 1, name=name, was=q.get("was", ""), by=q.get("by", "")); lock.notify_all()
             except (ValueError, KeyError, TypeError, OSError) as e: name, error = None, f"Not saved: {e}"
             return self.answer(dict(name=name, error=error), 400 if error else 200)
         else:

@@ -48,7 +48,7 @@ def wait_for_message(seconds=45):
         if time.time() >= end: return [text("No new message yet. Call wait_for_message again to keep listening.")]
     out = []
     for m in new:
-        out.append(text({k: m[k] for k in ("text", "layout", "area") if m.get(k)}))
+        out.append(text({k: m[k] for k in ("text", "who", "layout", "area") if m.get(k)}))
         if m.get("picture"): out.append(image(call(f"/message.jpg?id={m['id']}"), "image/jpeg"))
     return out
 
