@@ -1,0 +1,8 @@
+private-checks/
+AGENTS.md
+CLAUDE.md
+bin/
+obj/
+dist/
+__pycache__/
+.DS_Store

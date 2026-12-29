@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- .NET Framework 4.8 comes with Windows 10 and 11, so nobody has to install a runtime. Builds on a Mac too. -->
+    <TargetFramework>net48</TargetFramework><OutputType>WinExe</OutputType><UseWindowsForms>true</UseWindowsForms><PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion><AssemblyName>Scalpel</AssemblyName><ApplicationIcon>Scalpel.ico</ApplicationIcon><ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting><EnableDefaultCompileItems>false</EnableDefaultCompileItems><DebugType>none</DebugType><Deterministic>true</Deterministic><Company>Scalpel</Company><Product>Scalpel</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Scalpel.cs" /><Reference Include="System.Net.Http" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

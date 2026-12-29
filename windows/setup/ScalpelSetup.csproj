@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework><OutputType>WinExe</OutputType><UseWindowsForms>true</UseWindowsForms><PlatformTarget>x64</PlatformTarget>
+    <LangVersion>latest</LangVersion><AssemblyName>ScalpelSetup</AssemblyName><ApplicationIcon>../Scalpel.ico</ApplicationIcon><ApplicationManifest>../app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting><EnableDefaultCompileItems>false</EnableDefaultCompileItems><DebugType>none</DebugType><Company>Scalpel</Company><Product>Scalpel Setup</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Setup.cs" /><Reference Include="System.IO.Compression" /><Reference Include="Microsoft.CSharp" />
+    <EmbeddedResource Include="$(AppZip)" LogicalName="app.zip" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
