@@ -5,6 +5,7 @@ import {OrbitControls} from '/vendor/OrbitControls.js';
 import {TransformControls} from '/vendor/TransformControls.js';
 import {GLTFLoader} from '/vendor/GLTFLoader.js';
 import {RoomEnvironment} from '/vendor/RoomEnvironment.js';
+import {triangles, clean, toGlb, read, kindOf} from '/mesh.js';
 
 const $ = i => document.getElementById(i), view = $('view'), sleep = ms => new Promise(r => setTimeout(r, ms));
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z), press = (id, on) => $(id).ariaPressed = on;
@@ -260,6 +261,7 @@ function flush(rename) {
 }
 function note(text, bad) { $('foot').className = bad ? 'bad' : ''; $('foot').textContent = text; }
 function showName() {
+  if (showing === 'team') return void ($('file').textContent = 'AI team');
   if (showing === 'message') return void ($('file').textContent = 'Message ' + who);
   if (showing === 'code') return void ($('file').textContent = $('edit').hidden ? codeName : dirty() ? 'Not saved yet' : 'Edit the code, then press Save');
   if (!layoutName) return void ($('file').textContent = items.some(i => !i.guest) ? 'New layout' : 'No layout yet');
@@ -287,9 +289,9 @@ async function openMenu() {
     if (!$('lib').open) return;
   }
 }
-function portrait(o) {
-  const v = variants(o); v.forEach((n, k) => n.visible = !k); const s = studio(), b = boxOf(o), t = b.getCenter(V()), d = b.getSize(V()).length() * 1.95, c = new T.PerspectiveCamera(30, 1.5, d / 100, d * 10);
-  s.add(o); c.position.copy(t).addScaledVector(HOME, d); c.lookAt(t); let src; offscreen(360, 240, s, c, () => src = r.domElement.toDataURL('image/jpeg', .8)); return src;
+function portrait(o, lines, room = 1.95, w = 360) {
+  o.traverse(m => { if (m.isMesh) m.material.wireframe = !!lines; }); const v = variants(o); v.forEach((n, k) => n.visible = !k); const s = studio(), b = boxOf(o), t = b.getCenter(V()), d = b.getSize(V()).length() * room, c = new T.PerspectiveCamera(30, 1.5, d / 100, d * 10);
+  s.add(o); c.position.copy(t).addScaledVector(HOME, d); c.lookAt(t); let src; offscreen(w, w / 1.5, s, c, () => src = r.domElement.toDataURL('image/jpeg', .8)); return src;
 }
 function offscreen(w, h, s, c, use) { const ratio = r.getPixelRatio(); r.setPixelRatio(1); r.setSize(w, h, false); r.render(s, c); use(); r.setPixelRatio(ratio); fit(); r.render(sc, cam); }
 function choose(p) {
@@ -304,7 +306,7 @@ $('asknew').onclick = () => { $('lib').close(); window.open(pick.ref ? '/?open='
 
 // ---- code panel ----
 let rows = [], showing = 'layout', codeName = '';
-function tab(t) { showing = t; $('code').hidden = t !== 'code'; $('layout').hidden = t !== 'layout'; $('message').hidden = t !== 'message'; press('tabcode', t === 'code'); press('tablayout', t === 'layout'); press('tabmessage', t === 'message'); if (t === 'message') $('tabmessage').textContent = 'Message'; codePane(); }
+function tab(t) { showing = t; $('code').hidden = t !== 'code'; $('layout').hidden = t !== 'layout'; $('message').hidden = t !== 'message'; press('tabcode', t === 'code'); press('tablayout', t === 'layout'); press('tabmessage', t === 'message'); $('team').hidden = t !== 'team'; press('tabteam', t === 'team'); if (t === 'message') $('tabmessage').textContent = 'Message'; codePane(); }
 $('tabcode').onclick = () => { tab('code'); openCode(); }; $('tablayout').onclick = () => tab('layout');
 function showCode(src, name) { codeName = name; filmed = src; showName(); $('code').replaceChildren(); rows = src.split('\n').map((t, i) => { const d = document.createElement('div'); d.className = 'l' + (t.startsWith('#') ? ' c' : ''); const n = document.createElement('i'); n.textContent = i + 1; const c = document.createElement('code'); c.textContent = t; d.append(n, c); $('code').append(d); return {d, c, t}; }); }
 // The code of one model, to edit. While the AI's build plays, the lines being typed show instead, unless there are unsaved changes. The user's own save leaves the editor open.
@@ -464,7 +466,7 @@ async function loadMail() {
 let sending = false;
 async function send() {
   const text = $('m_text').value.trim(), a = area; if (sending) return; if (!text) return $('m_text').focus(); sending = true;
-  try { const b = await (await fetch('/message', {method: 'POST', body: JSON.stringify({text, layout: layoutName, area: a?.about, picture: a?.picture})})).json(); if (b.error) $('m_state').textContent = b.error; else { $('m_text').value = ''; if (area === a) setArea(null); await loadMail(); } }
+  try { const b = await (await fetch('/message', {method: 'POST', body: JSON.stringify({text, layout: layoutName, area: a?.about, picture: a?.picture || (sharing ? screen(1400) : undefined)})})).json(); if (b.error) $('m_state').textContent = b.error; else { $('m_text').value = ''; if (area === a) setArea(null); await loadMail(); } }
   catch (x) { $('m_state').textContent = 'Not sent, your text is still here: ' + x; } sending = false;
 }
 $('m_form').onsubmit = e => { e.preventDefault(); send(); };
@@ -559,6 +561,102 @@ async function aiEdits({layout, changes}) {
   giz.enabled = true; aim = null; $('cursor').style.opacity = 0; refresh(); heading(); await fetch('/edited', {method: 'POST', body: JSON.stringify(answer)});
 }
 
+// ---- are you sure ----
+function sure(title, text, yes) { return new Promise(done => { $('sure_title').textContent = title; $('sure_text').textContent = text; $('sure_yes').textContent = yes; let ok = false; $('sure_yes').onclick = () => { ok = true; $('sure').close(); }; $('sure_no').onclick = () => $('sure').close(); $('sure').onclose = () => done(ok); $('sure').showModal(); $('sure_no').focus(); }); }
+
+// ---- share my view: the AI gets a picture once the view has been still for a moment, and the last movement as frames ----
+let sharing = false, sharedAt = 0, frames = [], lastPic = 0;
+function screen(width) { // what the window shows, as a JPEG
+  const hide = [giz.getHelper()], was = hide.map(o => o.visible); hide.forEach(o => o.visible = false); r.render(sc, cam); hide.forEach((o, n) => o.visible = was[n]);
+  const c = document.createElement('canvas'), k = Math.min(1, width / view.clientWidth); c.width = view.clientWidth * k; c.height = view.clientHeight * k; c.getContext('2d').drawImage(r.domElement, 0, 0, c.width, c.height); return width > 600 ? c.toDataURL('image/jpeg', .85) : c;
+}
+const sendView = async (src, strip = '') => fetch('/view' + strip, {method: 'POST', body: src && await (await fetch(src)).blob()}).catch(() => {});
+setInterval(() => {
+  if (!sharing) return; const now = performance.now(), moving = now < until - 100;
+  if (moving) { if (now - lastPic > 450) { lastPic = now; frames.push(screen(460)); frames = frames.slice(-6); } sharedAt = 0; return; }
+  if (sharedAt) return; sharedAt = now; sendView(screen(1400));
+  if (frames.length > 1) { const w = frames[0].width, h = frames[0].height, c = document.createElement('canvas'); c.width = w * 3; c.height = h * Math.ceil(frames.length / 3); const x = c.getContext('2d'); x.font = '600 20px sans-serif'; frames.forEach((f, n) => { x.drawImage(f, n % 3 * w, Math.floor(n / 3) * h); x.fillStyle = '#ff7a33'; x.fillText(n + 1, n % 3 * w + 8, Math.floor(n / 3) * h + 24); }); sendView(c.toDataURL('image/jpeg', .8), '?strip=1'); }
+  frames = [];
+}, 150);
+$('share').onclick = () => { sharing = !sharing; press('share', sharing); $('share').textContent = sharing ? 'Sharing my view' : 'Share my view'; sharedAt = 0; frames = []; if (sharing) { wake(); note('Your AI can now see this view. Press again to stop.'); } else { sendView(''); note('Your view is private again.'); } };
+
+// ---- import ----
+const thousands = n => n.toLocaleString('en'), mm = o => boxOf(o).getSize(V()).toArray().map(n => n < 1 ? (n * 1000).toFixed(1) + ' mm' : n.toFixed(2) + ' m').join(' x ');
+const keep = async (name, data) => { const a = await (await fetch('/import?name=' + encodeURIComponent(name), {method: 'POST', body: data})).json(); if (a.error) throw Error(a.error); return a.name; };
+let file = null, brought = null;
+async function readFile() {
+  const f = file; brought = null; $('i_go').disabled = true; if (!f) return; $('i_state').className = ''; $('i_state').textContent = 'Reading the file.'; await sleep(30);
+  try {
+    if (f.size > 200e6) throw Error('This file is over 200 MB. Make it smaller first.');
+    const kind = kindOf(f.name), b = await read(f.name, await f.arrayBuffer(), {unit: $('i_unit').value, up: $('i_up').value}); if (f !== file) return;
+    brought = b; $('i_more').hidden = false; $('l_unit').hidden = $('l_up').hidden = kind === 'glb'; $('i_pic').src = portrait(own(b.model.clone())); const n = triangles(b.model);
+    $('i_state').textContent = `${thousands(n)} triangles, ${mm(b.model)}.` + (n > 60000 ? ' That is heavy. Clean it up after importing.' : ''); $('i_go').disabled = false;
+  } catch (e) { $('i_state').className = 'bad'; $('i_state').textContent = 'This file could not be read: ' + (e.message || e); }
+}
+function take(f) { file = f; $('i_more').hidden = true; $('i_name').value = f.name.replace(/\.\w+$/, ''); $('i_up').value = /\.obj$/i.test(f.name) ? 'y' : 'z'; if (!$('bring').open) $('bring').showModal(); return readFile(); }
+$('import').onclick = () => { $('lib').close(); file = brought = null; $('i_file').value = ''; $('i_more').hidden = true; $('i_go').disabled = true; $('i_state').className = $('i_state').textContent = ''; $('bring').showModal(); };
+$('i_file').onchange = e => e.target.files[0] && take(e.target.files[0]); $('i_unit').onchange = $('i_up').onchange = readFile; $('i_close').onclick = () => $('bring').close();
+addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer?.files[0]; if (f) take(f); });
+$('i_go').onclick = async () => { if (!brought) return; $('i_go').disabled = true; try { const id = await keep($('i_name').value, brought.glb); await library(); $('bring').close(); await addModel(id); note(`Imported as ${titleOf(id)}.`); } catch (e) { $('i_state').className = 'bad'; $('i_state').textContent = e.message; $('i_go').disabled = false; } };
+
+// ---- clean up ----
+let tidied = null, tidying = 0, wait = 0;
+async function tidy() {
+  const turn = ++tidying, id = $('c_model').value, o = {keep: +$('c_keep').value, detail: +$('c_detail').value, loose: $('c_loose').checked, borders: $('c_borders').checked}, lines = $('c_wire').checked; tidied = null; $('c_go').disabled = true;
+  $('v_keep').textContent = o.keep + '%'; $('v_detail').textContent = o.detail < 30 ? 'low' : o.detail < 65 ? 'medium' : o.detail < 90 ? 'high' : 'very high'; $('c_state').className = ''; $('c_state').textContent = 'Working.';
+  try {
+    const was = await load(id), done = await clean(was, o, () => turn === tidying); if (!done || turn !== tidying) return; tidied = {id, ...done, model: done.model};
+    $('c_before').src = portrait(was, lines, 1.15, 900); $('c_after').src = portrait(own(done.model.clone()), lines, 1.15, 900); $('c_n1').textContent = `Before: ${thousands(done.before)} triangles`; $('c_n2').textContent = `After: ${thousands(done.after)} triangles, ${Math.round(done.after / done.before * 100)}%`;
+    $('c_state').textContent = (done.after > done.before * o.keep / 100 * 1.1 ? 'It stopped early to protect the shape. Keep less detail to go further.' : 'Your original stays as it is.') + (done.skipped ? ` ${done.skipped} animated or special parts were left alone.` : ''); $('c_go').disabled = done.after >= done.before;
+  } catch (e) { if (turn === tidying) { $('c_state').className = 'bad'; $('c_state').textContent = 'That did not work: ' + (e.message || e); } }
+}
+$('tidy').onclick = async () => { const l = (await library()).models; if (!l.length) return note('There is no model to clean up yet.'); $('c_model').replaceChildren(...l.map(m => new Option(m.title, m.id))); $('c_model').value = sel?.ref || items.find(i => i.ref)?.ref || l[0].id; $('clean').showModal(); tidy(); };
+for (const n of ['c_model', 'c_keep', 'c_detail', 'c_loose', 'c_borders', 'c_wire']) $(n).oninput = () => { clearTimeout(wait); tidying++; tidied = null; $('c_go').disabled = true; wait = setTimeout(tidy, 200); }; $('c_close').onclick = () => $('clean').close(); $('clean').onclose = () => { tidying++; tidied = null; };
+$('c_go').onclick = async () => { const t = tidied; if (!t) return; $('c_go').disabled = true; try { const id = await keep(t.id + '_clean', await toGlb(t.model)); await library(); $('clean').close(); await addModel(id); note(`Saved as ${titleOf(id)}, with ${thousands(t.after)} triangles instead of ${thousands(t.before)}.`); } catch (e) { $('c_state').className = 'bad'; $('c_state').textContent = 'Not saved: ' + (e.message || e); $('c_go').disabled = false; } };
+
+// ---- the AI team ----
+let crew = {agents: [], log: [], jobs: []}, lines = 0;
+const el = (tag, text = '', props = {}) => Object.assign(document.createElement(tag), {textContent: text}, props), teamSet = () => ({lead: '', parallel: 3, rounds: 6, calls: 60, review: 1, change_existing: false, ...cfg.settings.team, agents: {...cfg.settings.team?.agents}});
+const agentSet = id => ({on: false, model: '', effort: '', copies: 1, plugins: false, subagents: false, access: 'project', url: '', ...teamSet().agents[id]});
+const blindText = a => agentSet(a.id).access === 'none' ? `${a.title} has no access to your files, so it cannot see the models. What it makes may be inaccurate.` : a.blind ? `${a.title} cannot see pictures with this model. What it makes may be inaccurate.` : '';
+async function loadTeam() {
+  crew = await (await fetch('/team')).json(); const on = crew.agents.filter(a => agentSet(a.id).on), warn = on.map(blindText).filter(Boolean), end = $('t_log').scrollHeight - $('t_log').scrollTop - $('t_log').clientHeight < 60;
+  $('t_warn').hidden = !warn.length; $('t_warn').className = 'warn'; $('t_warn').textContent = warn.join('\n');
+  $('t_jobs').replaceChildren(...crew.jobs.map(j => { const d = el('div'); d.append(el('b', nice(j.model)), el('small', j.who), el('span', j.state)); d.title = j.note; return d; }));
+  $('t_log').replaceChildren(...crew.log.map(l => { const d = el('div', '', {className: l.who === 'You' ? 'you' : l.kind}); if (!['saved', 'info'].includes(l.kind)) d.append(el('b', l.who)); d.append(el('span', l.kind === 'saved' ? `${l.who}: ${l.text}` : l.text)); return d; })); if (end) $('t_log').scrollTop = $('t_log').scrollHeight;
+  if (crew.log.length > lines && showing !== 'team' && loadTeam.ready) $('tabteam').textContent = 'Team (new)'; lines = crew.log.length; loadTeam.ready = true;
+  $('t_send').textContent = crew.running ? 'Send' : 'Start'; $('t_stop').hidden = !crew.running; $('t_stop').disabled = crew.stopping; $('t_text').placeholder = crew.running ? 'Say something to the team' : 'What should the team build?';
+  $('t_state').textContent = crew.running ? `${crew.stopping ? 'Stopping.' : 'Working.'} ${crew.used} of at most ${crew.calls} questions used.` : on.length ? 'Team: ' + on.map(a => a.title + (a.ready ? '' : ' (not ready)')).join(', ') : 'Choose your AIs in Team settings first.';
+}
+$('tabteam').onclick = () => { tab('team'); $('tabteam').textContent = 'Team'; loadTeam(); };
+$('t_form').onsubmit = async e => { e.preventDefault(); const text = $('t_text').value.trim(); if (!text) return $('t_text').focus(); $('t_send').disabled = true; const bad = await post('/team', {text}); $('t_send').disabled = false; if (bad) $('t_state').textContent = bad; else { $('t_text').value = ''; await loadTeam(); } };
+$('t_text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('t_send').click(); } }; $('t_stop').onclick = () => post('/team', {stop: true});
+const page = p => { for (const n of ['general', 'team']) $('page_' + n).hidden = n !== p; document.querySelectorAll('[data-page]').forEach(b => b.ariaPressed = b.dataset.page === p); }; document.querySelectorAll('[data-page]').forEach(b => b.onclick = () => page(b.dataset.page));
+async function saveTeam(change) { const t = {...teamSet(), ...change}, e = await post('/settings', {team: t}); if (e) { say(e, true); return false; } cfg.settings.team = t; say(''); await loadTeam(); return true; }
+const saveAgent = (id, change) => saveTeam({agents: {...teamSet().agents, [id]: {...agentSet(id), ...change}}});
+const pickOne = (label, value, options, save) => { const l = el('label', label), s = el('select'); s.append(...options.map(([v, t]) => new Option(t, v))); s.value = value; s.onchange = () => save(s.value, s); l.append(s); return l; };
+const tick = (label, value, save) => { const l = el('label', '', {className: 'row'}), i = el('input', '', {type: 'checkbox', checked: value}); i.onchange = async () => { if (await save(i.checked) === false) i.checked = !i.checked; }; l.append(i, label); return l; };
+const entry = (label, value, props, save) => { const l = el('label', label), i = el('input', '', {value, ...props}); i.onchange = () => save(i.value.trim(), i); l.append(i); return l; };
+const FULL = a => `${a.title} will be able to ${a.cli ? 'open, change and delete any file your account can, and run commands' : 'read any file your account can'}. It may make mistakes, and files it opens are sent to the company behind it, which can include passwords and private photos. A backup brings files back, but it cannot take back what was sent.`;
+function showAgents() {
+  $('g_agents').replaceChildren(...crew.agents.map(a => {
+    const s = agentSet(a.id), d = el('div'), top = el('div', '', {className: 'row'}), again = p => p.then(ok => { if (ok) showAgents(); return ok; }); top.append(tick(a.title, s.on, v => again(saveAgent(a.id, {on: v}))), el('small', a.ready ? 'Ready' : 'Needs ' + a.needs)); d.append(top); d.dataset.agent = a.id;
+    if (a.hint) d.append(el('p', a.hint)); if (!s.on && a.ready) return d;
+    const g = el('div', '', {className: 'pair'}); g.append(entry('Model', s.model, {placeholder: a.model || 'its own default', maxLength: 200}, v => again(saveAgent(a.id, {model: v}))), pickOne('Thinking level', s.effort, [['', 'its own default'], ['low', 'Low'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Very high'], ['max', 'Highest']], v => saveAgent(a.id, {effort: v})));
+    g.append(pickOne('Files it can use', s.access, [['none', 'None: it works blind'], ['project', 'Project folder, read only'], ['full', 'Everything on this computer']], async (v, box) => { if (v === 'full' && !await sure(`Give ${a.title} full access to your files?`, FULL(a), 'Yes, give full access')) { box.value = s.access; return; } await again(saveAgent(a.id, {access: v})); }));
+    g.append(entry('How many of it (swarm)', s.copies, {type: 'number', min: 1, max: 4}, v => again(saveAgent(a.id, {copies: +v}))));
+    if (a.id === 'custom') g.append(entry('Address', s.url, {placeholder: 'https://.../v1'}, v => again(saveAgent(a.id, {url: v}))));
+    if (a.key) g.append(entry('Key' + (a.has_key ? ', saved' : ''), '', {type: 'password', placeholder: a.has_key ? 'Type a new one to replace it' : 'Paste it here', autocomplete: 'off'}, async (v, i) => { if (!v) return; const e = await post('/key', {id: a.id, key: v}); i.value = ''; say(e || 'Key saved.', !!e); await loadTeam(); showAgents(); }));
+    d.append(g); const more = el('div', '', {className: 'row'}); if (a.can.includes('plugins')) more.append(tick('Its own plugins', s.plugins, v => saveAgent(a.id, {plugins: v}))); if (a.can.includes('subagents')) more.append(tick('Subagents', s.subagents, v => saveAgent(a.id, {subagents: v})));
+    if (a.has_key) more.append(el('button', 'Forget the key', {onclick: async () => { await post('/key', {id: a.id, key: ''}); await loadTeam(); showAgents(); }})); d.append(more);
+    const w = blindText(a); if (w) d.append(el('p', w, {className: 'warn'})); if (s.access === 'full') d.append(el('p', 'It has full access to your files.', {className: 'warn'})); return d;
+  }));
+  const t = teamSet(); $('g_lead').replaceChildren(new Option('The first one that is ready', ''), ...crew.agents.map(a => new Option(a.title, a.id))); $('g_lead').value = t.lead; for (const n of ['parallel', 'rounds', 'review', 'calls']) $('g_' + n).value = t[n]; $('g_change_existing').checked = t.change_existing;
+}
+$('g_lead').onchange = e => saveTeam({lead: e.target.value}); $('g_change_existing').onchange = e => saveTeam({change_existing: e.target.checked}); for (const n of ['parallel', 'rounds', 'review', 'calls']) $('g_' + n).onchange = async e => { if (!await saveTeam({[n]: +e.target.value})) e.target.value = teamSet()[n]; };
+document.querySelector('[data-page=team]').addEventListener('click', async () => { await loadTeam(); showAgents(); });
+$('t_set').onclick = async () => { await $('opensettings').onclick(); document.querySelector('[data-page=team]').click(); };
+
 // ---- start, then wait for new versions ----
 $('title').textContent = 'Nothing open'; $('sub').textContent = 'Press Models or Add shape, or ask your AI to model something. Connect it in Settings.'; await library();
 if (ask.has('open')) await addFirst(ask.get('open')); else if (ask.has('layout')) await openLayout(ask.get('layout'));
@@ -567,8 +665,8 @@ const me = Math.random().toString(36).slice(2); let v = -1, s = 0, e = 0, m = 0,
 for (;;) {
   try {
     const st = await (await fetch(`/state?v=${v}&s=${s}&e=${e}&m=${m}&w=${me}&layout=${encodeURIComponent(layoutName)}`)).json();
-    if (first) { first = false; v = st.version; s = st.shot.id; e = st.edit?.id || 0; m = st.mail; await loadMail(); seenSource = st.file + st.source; continue; } { if (st.edit?.id > e) { e = st.edit.id; await aiEdits(st.edit); } if (st.shot.id > s) { s = st.shot.id; await picture(st.shot.view); } }
-    if (st.mail !== m) { m = st.mail; cfg.update = st.update; cfg.sending = st.sending; showUpdate(); await loadMail(); }
+    if (first) { first = false; v = st.version; s = st.shot.id; e = st.edit?.id || 0; m = st.mail; await loadMail(); await loadTeam(); seenSource = st.file + st.source; continue; } { if (st.edit?.id > e) { e = st.edit.id; await aiEdits(st.edit); } if (st.shot.id > s) { s = st.shot.id; await picture(st.shot.view); } }
+    if (st.mail !== m) { m = st.mail; cfg.update = st.update; cfg.sending = st.sending; showUpdate(); await loadMail(); await loadTeam(); }
     if (st.version == v) continue; v = st.version; const ref = st.file.replace('.sculta', ''), here = items.some(i => i.ref === ref) || fittedOn(ref).length > 0;
     if (!main && !here) { seenSource = st.file + st.source; continue; } // other windows only follow later changes to models they hold
     if (st.building || st.error || !layoutName) note(st.building ? `Building ${st.file}` : st.error || (st.textured ? 'Up to date with the saved file, with textures.' : 'Up to date with the saved file. Textures follow shortly.'), !!st.error);

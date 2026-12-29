@@ -5,7 +5,7 @@ Needs the .NET SDK, and gh for publishing. Only the files listed here go in, so 
 import hashlib, json, os, pathlib, shutil, subprocess, sys, urllib.request, zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent; WORK = pathlib.Path.home() / "Library/Caches/scalpel-build"; DIST = WORK / "dist"
-APP = ["app.js", "index.html", "serve.py", "mcp.py", "vendor/three.js", "vendor/OrbitControls.js", "vendor/TransformControls.js", "vendor/GLTFLoader.js", "vendor/RoomEnvironment.js", "vendor/LICENSE-three.txt"]
+APP = ["app.js", "index.html", "mesh.js", "serve.py", "team.py", "mcp.py", "vendor/three.js", "vendor/OrbitControls.js", "vendor/TransformControls.js", "vendor/GLTFLoader.js", "vendor/RoomEnvironment.js", "vendor/LICENSE-three.txt", "vendor/GLTFExporter.js", "vendor/OBJLoader.js", "vendor/STLLoader.js", "vendor/MeshSimplifier.js", "vendor/LICENSE-meshoptimizer.txt"]
 SCULTA = "0.6.0"
 FETCH = {  # name: (address, sha256)
     "python.zip": ("https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip", "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"),

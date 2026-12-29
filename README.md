@@ -12,6 +12,16 @@ Models are written in [sculta](https://github.com/wrong-nebula/sculta), which co
 
 Models are kept in `Documents\Scalpel`. Updates install by themselves unless you turn that off in Settings.
 
+## Import and clean up
+**Models**, then **Import** takes `.glb`, `.obj` and `.stl` files. You can also drop one on the window. **Clean up** saves a copy with fewer triangles. You choose how many to keep and how much detail matters, and your original stays as it is.
+
+## AI team
+Several AIs can work on one task: Claude (Claude Code), ChatGPT (Codex), Gemini (Antigravity), Grok, DeepSeek or any service with an OpenAI-style address. One leads and splits up the work, each builds its own models, and they talk in the **Team** tab. Switch them on in **Settings**, **AI team**.
+
+They see pictures of the models and can read the project folder. You can turn that off, or give one full access to your files. Your task, the chat, code and pictures go to the companies behind the AIs you switch on. Keys are kept in `keys.json` in Scalpel's settings folder, as plain text.
+
+**Share my view** lets your connected AI see what you are looking at.
+
 ## Mac
 Needs Python 3, the Xcode command line tools, and `sculta` and `sculta-mcp` in `~/Library/Application Support/Scalpel/`. Run `mac/install.sh`. The Mac version does not update itself.
 
@@ -19,4 +29,4 @@ Needs Python 3, the Xcode command line tools, and `sculta` and `sculta-mcp` in `
 `python3 release.py 1.2.3` on a Mac with the .NET SDK. Add `--publish` to put it on GitHub, where installed copies find it.
 
 ## Included software
-sculta (MIT), three.js (MIT), Python (PSF licence) and Microsoft WebView2.
+sculta (MIT), three.js (MIT), meshoptimizer (MIT), Python (PSF licence) and Microsoft WebView2.

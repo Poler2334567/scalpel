@@ -52,6 +52,11 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, 
     func webView(_ w: WKWebView, createWebViewWith config: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         action.request.url?.host == url.host ? show(config, main: false) : nil
     }
+    // the page's "choose a file" button
+    func webView(_ w: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        let panel = NSOpenPanel(); panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.begin { completionHandler($0 == .OK ? panel.urls : nil) }
+    }
     // the server needs a moment to start
     func webView(_ w: WKWebView, didFailProvisionalNavigation n: WKNavigation!, withError e: Error) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { w.load(URLRequest(url: w.url ?? self.url)) }

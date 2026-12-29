@@ -30,6 +30,13 @@ def list_models(): d = get("/library"); return [text(dict(models=[m["id"] for m 
 def read_model(name): return [text(get("/source?" + q(id=name))["source"])]
 def write_model(name, code): call("/write", dict(name=name, code=code)); return [text(f"Saved {name}. It compiles, and the window is playing it now.")]
 def view(view="", layout=""): return [image(call("/shot?" + q(view=view, layout=layout)), "image/png")]
+def user_view():
+    out = []
+    for path in ("/view", "/view?strip=1"):
+        try: out.append(image(call(path), "image/jpeg"))
+        except Exception:
+            if not out: raise
+    return out
 def read_layout(name): return [text(call("/layout?" + q(name=name)).decode())]
 def edit_layout(layout, changes): return [text(json.loads(call("/edit?" + q(layout=layout), changes)))]
 def reply(message): call("/reply", dict(text=message)); return [text("Sent.")]
@@ -53,6 +60,7 @@ TOOLS = dict([
     tool(read_model, "The sculta code of a model. Read it again right before changing it: the user edits it too.", ["name"], name=S("Model name, without .sculta")),
     tool(write_model, "Checks and saves the whole code of a model. The Scalpel window plays the change. If it does not compile nothing is saved and the error is returned.", ["name", "code"], name=S("Letters, numbers, _ and -"), code=S("The complete sculta code")),
     tool(view, "A picture of the 3D view in the open window.", view=S("Optional 'x,y,z,distance' or 'x,y,z,distance,tx,ty,tz': the direction to look from, then metres, y up, front at -z. For example -1,0.6,-1,0.5"), layout=S("Optional: the window that has this layout open")),
+    tool(user_view, "What the user is looking at right now, and their last movement frame by frame. Works while they have Share my view switched on in Scalpel."),
     tool(read_layout, "A layout the user arranged: positions, sizes and notes, in mm.", ["name"], name=S("Layout name")),
     tool(edit_layout, "Changes a layout that is open in Scalpel. The list is one undo step, and nothing changes if one part fails.", ["layout", "changes"], layout=S("Name of the open layout"), changes=dict(type="array", items=dict(type="object"), description='In order: {"add":"cube|cylinder|cone|sphere|tube|wedge","name":..,"position_mm":[x,y,z],"size_mm":[..],"rotation_deg":[..],"color":"#d9772b"}, {"add":"model","model":NAME}, {"change":NAME,..}, {"remove":NAME}, {"reload":MODEL}')),
     tool(wait_for_message, "Waits for what the user writes in Scalpel's Message tab, with a picture of the area they drew around and the parts in it. Call it again to keep listening.", seconds=dict(type="number", description="How long to wait, up to 50")),

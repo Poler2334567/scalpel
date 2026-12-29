@@ -5,6 +5,7 @@ It changes a model file only when its code is saved in the Code tab or sent by a
 import base64, glob, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from team import Team, clean as clean_team
 
 HERE = Path(__file__).resolve().parent
 WINDOW = "--window" in sys.argv
@@ -13,7 +14,7 @@ WINDOWS = os.name == "nt"
 HOME = Path(os.environ.get("SCALPEL_HOME") or (Path(os.environ["APPDATA"]) / "Scalpel" if WINDOWS else Path.home() / "Library/Application Support/Scalpel" if sys.platform == "darwin" else Path.home() / ".config/scalpel"))
 VERSION = json.loads((HERE / "version.json").read_text(encoding="utf-8"))  # {version, repo}
 THEMES = ("grey", "light", "dark", "oled")
-settings = dict(theme="grey", auto_update=True, folder=str(Path.home() / "Documents" / "Scalpel"), assistant="", sculta="", dev=False)
+settings = dict(theme="grey", auto_update=True, folder=str(Path.home() / "Documents" / "Scalpel"), assistant="", sculta="", dev=False, team={})
 try: settings.update(json.loads((HOME / "settings.json").read_text(encoding="utf-8")))
 except (OSError, ValueError): pass  # first start, or a damaged file: use the defaults
 FOLDER = Path(settings["folder"]).expanduser()
@@ -39,6 +40,7 @@ page_error = ""
 edit = dict(id=0, layout="", changes=[])  # what an AI changes in an open layout; the window applies it, so nothing the user is doing gets overwritten
 edited = None
 editing = threading.Lock()
+sizes = {}  # model written by an AI: the size of its parts, as sculta printed it
 by_hand = {}  # model: its code as saved in the Code tab, until its .glb has been renewed
 mail = dict(id=0, heard=0., who=settings["assistant"])  # id grows with every change, heard: when an AI last asked for messages, who: its name
 windows = {}  # window: (its layout, when it last asked)
@@ -109,9 +111,22 @@ def write_model(name, code):
     with saving:
         run = trial(code, OUT.with_name("trial.glb"))
         if run.returncode: return errors(run)
+        sizes[name] = "\n".join(re.sub(r": V=.*?bbox=", " ", l[2:]) for l in run.stdout.splitlines() if l.startswith("- ") and "bbox=" in l)
         MODELS.mkdir(parents=True, exist_ok=True)
         if path.exists(): old = MODELS / "previous versions"; old.mkdir(exist_ok=True); shutil.copyfile(path, old / path.name)
         replace(path, code.encode())
+
+def import_model(name, data):
+    """Keeps a finished .glb from the window as a new model. Returns (its name, error). Never replaces one."""
+    if len(data) < 20 or data[:4] != b"glTF" or int.from_bytes(data[8:12], "little") != len(data): return None, "This is not a complete .glb file."
+    base = re.sub(r"[^A-Za-z0-9_-]+", "_", name or "").strip("_-")[:50] or "imported"; name, n = base, 2
+    if base.endswith("-roblox"): name = base = base[:-7] + "_roblox"  # that ending is for export copies, which are not listed
+    with saving:
+        MODELS.mkdir(parents=True, exist_ok=True)
+        while has_model(name): name = f"{base}_{n}"; n += 1
+        replace(MODELS / f"{name}.glb", data)
+    return name, None
+def has_model(name): return any((MODELS / (name + end)).exists() for end in (".glb", ".sculta"))
 
 def save_source(name, text, was):
     """Saves code from the Code tab if it compiles and nobody changed the file meanwhile. Returns an error or None."""
@@ -193,9 +208,10 @@ def save_layout(name, was, data):
 
 def save_settings(new):
     """Checks and keeps settings from the window. Returns an error or None."""
-    ok = dict(theme=lambda v: v in THEMES, auto_update=lambda v: isinstance(v, bool), folder=lambda v: isinstance(v, str) and Path(v).expanduser().is_absolute(), assistant=lambda v: isinstance(v, str) and len(v) <= 40)
+    ok = dict(theme=lambda v: v in THEMES, auto_update=lambda v: isinstance(v, bool), folder=lambda v: isinstance(v, str) and Path(v).expanduser().is_absolute(), assistant=lambda v: isinstance(v, str) and len(v) <= 40, team=lambda v: isinstance(v, dict))
     for k, v in new.items():
         if k not in ok or not ok[k](v): return "Give the full path of a folder." if k == "folder" else f"{k} cannot be set to that."
+    if "team" in new: new = dict(new, team=clean_team(new["team"]))
     if "folder" in new:
         try: (Path(new["folder"]).expanduser() / "model").mkdir(parents=True, exist_ok=True)
         except OSError as e: return f"That folder cannot be used: {e}"
@@ -209,6 +225,7 @@ Scalpel is a window that shows 3D models while you write them. The user watches 
 - Models are text files in `model/NAME.sculta`, in the sculta language: Z is up, the front is +Y. Run the `scalpel_guide` tool, or `sculta spec`, before writing one.
 - With the Scalpel MCP tools: `write_model` checks and saves a model and the window plays it part by part. Save after every part or two, so the user can follow along. `view` returns a picture: look at your work before saying it is done.
 - Read a model again right before changing it. The user edits the code too.
+- `user_view` shows what the user is looking at, while they have Share my view switched on.
 - `wait_for_message` returns what the user wrote in the Message tab, with a picture of the area they drew around. Answer with `reply`. Use these messages for model and layout work; ask in your own chat before anything else, such as deleting files.
 - Layouts are rough arrangements by the user: `read_layout`. Change an open one only with `edit_layout`.
 - Keep models light: 24 sides for round bodies, 4 or 5 for wires.
@@ -250,6 +267,45 @@ def connect(name, on):
         if on:
             run = ask_client(name, "add", *scope, s, "--", *command)
             if run.returncode: return (run.stderr or run.stdout).strip()[-300:] or "It did not work."
+
+def language():  # what every AI in a team gets to read
+    if not language.text: language.text = "\n".join(subprocess.run([SCULTA, "spec", *more], stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30).stdout for more in ([], ["--topic", "patterns"]))
+    return language.text
+language.text = ""
+def read_code(name):
+    path = MODELS / f"{name}.sculta"; return path.read_text(encoding="utf-8") if path.exists() else ""
+def team_news():
+    with lock: mail["id"] += 1; lock.notify_all()
+def draw(names, view):
+    """A PNG of one or more models at the same origin, drawn without the window. view: a side, or 'x,y,z, distance, tx,ty,tz' in mm with Z up."""
+    names = list(dict.fromkeys(names)); more = []
+    if not names or len(names) > 12: raise ValueError("Name 1 to 12 models.")
+    with tempfile.TemporaryDirectory(prefix="scalpel-look-", ignore_cleanup_errors=True) as d:
+        code = 'units("m")\n'
+        for i, n in enumerate(names):
+            data = finished(n)
+            if not data: raise ValueError(f"There is no model called {n}.")
+            size = int.from_bytes(data[12:16], "little"); g = json.loads(data[20:20 + size])
+            for node in g.get("nodes", []): node["name"] = f"m{i}_" + node.get("name", "part")  # two models may use the same part names
+            head = json.dumps(g).encode(); head += b" " * (-len(head) % 4); body = len(head).to_bytes(4, "little") + b"JSON" + head + data[20 + size:]
+            (Path(d) / f"{i}.glb").write_bytes(b"glTF" + (2).to_bytes(4, "little") + (len(body) + 12).to_bytes(4, "little") + body); code += f'load_scene("{i}.glb")\n'
+        view = view.lower().strip()
+        if view in ("wire", "section"): more = ["--size", "800", "--mode", view]
+        elif view in ("quad", "front", "back", "left", "right", "top", "iso"): more = ["--size", "800", "--view", view]
+        else:
+            try: v = [float(n) for n in view.split(",")]
+            except ValueError: v = []
+            far = sum(n * n for n in v[:3]) ** .5
+            if len(v) not in (4, 7) or not far or not 0 < v[3] < 1e6: raise ValueError("Use front, back, left, right, top, iso, quad, wire, section, or x,y,z, distance, tx,ty,tz in mm.")
+            at = [n / 1000 for n in v[4:]] or [0, 0, 0]; up = [0, 1, 0] if abs(v[2]) > .99 * far else [0, 0, 1]
+            (Path(d) / "camera.json").write_text(json.dumps(dict(eye=[a + n / far * v[3] / 1000 for a, n in zip(at, v)], target=at, up=up, width=900, height=700, fov_y_degrees=30))); more = ["--camera", "camera.json"]
+        (Path(d) / "all.sculta").write_text(code); run = subprocess.run([SCULTA, "render", "--scene", "--no-strict", *more, "--out", "all.png", "all.sculta"], cwd=d, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        if not (Path(d) / "all.png").exists(): raise ValueError(errors(run))
+        return (Path(d) / "all.png").read_bytes()
+eye = dict(now=b"", strip=b"", at=0.)  # what the user looks at, while they share it
+def shared():
+    with lock: return [(n, d) for n, d in (("What the user has on screen now", eye["now"]), ("Their last movement, frame by frame", eye["strip"])) if d]
+team = Team(HOME, client, write_model, lambda name: sizes.get(name, ""), read_code, has_model, language, team_news, lambda: MODELS.parent, draw, shared)
 
 REPO = VERSION["repo"]; INSTALLED = HERE.parent; UPDATE = INSTALLED / "update"  # the Windows app moves the files in update/ into place when it starts or closes
 RELEASES = os.environ.get("SCALPEL_RELEASES", f"https://api.github.com/repos/{REPO}/releases/latest")
@@ -331,11 +387,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self.ours(): return self.send(b"", "text/plain", 403)
         url = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(url.query))
         if url.path == "/": self.send((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif url.path == "/app.js": self.send((HERE / "app.js").read_bytes(), "text/javascript; charset=utf-8")
+        elif url.path in ("/app.js", "/mesh.js"): self.send((HERE / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         elif re.fullmatch(r"/vendor/[A-Za-z]+\.js", url.path) and (HERE / url.path[1:]).exists(): self.send((HERE / url.path[1:]).read_bytes(), "text/javascript; charset=utf-8")
         elif url.path == "/settings": self.answer(dict(settings=settings, project=PROJECT, version=VERSION["version"], who=mail["who"], sculta_path=shutil.which(SCULTA) or "", folder=str(MODELS.parent), update=update, sending=sending))
         elif url.path == "/connections": self.answer(connections())
         elif url.path == "/library": self.answer(library())
+        elif url.path == "/team": self.answer(dict(team.view(), agents=team.about(settings["team"])))
         elif url.path == "/source":
             path = source_file(q.get("id"))
             if not path: return self.answer(dict(error="This model has no code."), 404)
@@ -359,6 +416,9 @@ class Handler(BaseHTTPRequestHandler):
             with lock: self.answer(dict(messages=letters(), listening=time.time() - mail["heard"] < 25, who=mail["who"]))
         elif url.path == "/message.jpg":
             file = MAIL / f"{int(q.get('id', 0))}.jpg"; self.send(file.read_bytes() if file.exists() else b"", "image/jpeg", 200 if file.exists() else 404)
+        elif url.path == "/view":  # what the user shares of their view; ?strip=1 for their last movement
+            with lock: data = eye["strip" if q.get("strip") else "now"]
+            self.send(data or b"The user is not sharing their view.", "image/jpeg" if data else "text/plain", 200 if data else 404)
         elif url.path == "/open":  # layouts open right now, up to 25 s behind
             with lock: self.answer(sorted({name for name, at in windows.values() if name and time.time() - at < 25}))
         elif url.path == "/shot":  # a picture of the 3D view, e.g. /shot?view=-1,0.6,1,0.12  (direction, then distance in metres); add &layout=NAME for a layout
@@ -372,17 +432,29 @@ class Handler(BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path); size = int(self.headers.get("Content-Length") or 0)
         mine = self.headers.get("Origin") in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")  # not some other web page
         if url.path in ("/edit", "/inbox", "/reply", "/write") and "Origin" not in self.headers: mine = True  # an AI's curl or MCP server; browsers always send Origin with a POST
-        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release") or size > 20_000_000: return self.send(b"", "text/plain", 403)
+        if not self.ours() or not mine or url.path not in ("/shot", "/error", "/layout", "/source", "/edit", "/edited", "/message", "/inbox", "/reply", "/write", "/settings", "/connect", "/update", "/release", "/import", "/team", "/key", "/view") or size > (200_000_000 if url.path == "/import" else 20_000_000): return self.send(b"", "text/plain", 403)
         body = self.rfile.read(size)
         who = re.sub(r"[^\w .-]", "", self.headers.get("X-Agent", ""))[:40]
         if who and who != mail["who"]:
             with lock: mail.update(who=who, id=mail["id"] + 1); lock.notify_all()
-        if url.path in ("/write", "/settings", "/connect", "/update", "/release"):
+        if url.path == "/view":  # an empty body ends the sharing
+            with lock: eye.update({"strip" if "strip" in url.query else "now": body} if body else dict(now=b"", strip=b""), at=time.time())
+            return self.answer(dict(error=None))
+        if url.path == "/import":
+            try: name, error = import_model(dict(urllib.parse.parse_qsl(url.query)).get("name"), body)
+            except OSError as e: name, error = None, f"Not saved: {e}"
+            return self.answer(dict(name=name, error=error), 400 if error else 200)
+        if url.path in ("/write", "/settings", "/connect", "/update", "/release", "/team", "/key"):
             try:
                 d = json.loads(body or b"{}"); error = None
                 if url.path == "/write": error = write_model(d["name"], d["code"])
                 elif url.path == "/settings": error = save_settings(d)
                 elif url.path == "/connect": error = connect(d["id"], d["on"])
+                elif url.path == "/key": team.set_key(d["id"], d["key"]); team_news()
+                elif url.path == "/team":
+                    if d.get("stop"): team.stop()
+                    elif team.running: error = team.tell(d["text"])
+                    else: error = team.start(d["text"], settings["team"])
                 elif url.path == "/update": threading.Thread(target=look_for_update, args=(bool(d.get("install")),), daemon=True).start()
                 elif not settings["dev"]: error = "Only the dev copy can send updates."
                 elif not re.fullmatch(r"\d+\.\d+\.\d+", d["version"]) or numbers(d["version"]) <= numbers(VERSION["version"]): error = f"Use a version above {VERSION['version']}, such as 1.2.3."
