@@ -17,7 +17,8 @@ static class Program {
     static readonly string Here = AppDomain.CurrentDomain.BaseDirectory, Update = Path.Combine(Here, "update");
     static readonly string Data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Scalpel");
     static readonly List<Form> windows = new List<Form>();
-    static Process server; static CoreWebView2Environment web; static bool restart;
+    static Process server; static readonly System.Text.StringBuilder said = new System.Text.StringBuilder(); // what the server printed, shown when it stops
+    static CoreWebView2Environment web; static bool restart;
 
     [STAThread] static void Main() {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
@@ -73,7 +74,8 @@ static class Program {
         if (PortTaken()) throw new Exception("Another program already uses Scalpel's address (port 47815). Close it, or restart the PC, and try again.");
         string app = Path.Combine(Here, "app"), python = Path.Combine(app, "python", "python.exe");
         if (!File.Exists(python)) throw new Exception("Some files are missing. If you opened Scalpel inside a zip file, unpack the whole zip first.");
-        server = Process.Start(new ProcessStartInfo(python, "-X utf8 \"" + Path.Combine(app, "serve.py") + "\" --window") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, WorkingDirectory = app }); // the server stops when this pipe closes, even after a crash
+        server = Process.Start(new ProcessStartInfo(python, "-X utf8 \"" + Path.Combine(app, "serve.py") + "\" --window") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardError = true, WorkingDirectory = app }); // the server stops when this pipe closes, even after a crash
+        server.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (said) { said.AppendLine(e.Data); if (said.Length > 4000) said.Remove(0, said.Length - 4000); } }; server.BeginErrorReadLine();
     }
     static void StopServer() {
         if (server == null) return;
@@ -82,7 +84,7 @@ static class Program {
     static bool PortTaken() { try { using (var c = new TcpClient()) { c.Connect(IPAddress.Loopback, 47815); return true; } } catch (SocketException) { return false; } }
     static async Task WaitForServer() {
         for (int i = 0; i < 150; i++) {
-            if (server.HasExited) throw new Exception("Its server stopped at once (code " + server.ExitCode + ").");
+            if (server.HasExited) { server.WaitForExit(); lock (said) throw new Exception("Its server stopped at once (code " + server.ExitCode + ").\n\n" + said); }
             if (await Task.Run(() => PortTaken())) return;
             await Task.Delay(200);
         }

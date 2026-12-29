@@ -484,10 +484,19 @@ function showUpdate() {
   $('s_auto').parentElement.hidden = $('s_check').hidden = dev; $('s_check').disabled = ['checking', 'downloading', 'ready'].includes(u.state); $('s_install').hidden = !ready && !can; $('s_install').textContent = ready ? 'Restart now' : 'Install'; $('s_notes').textContent = u.error || (can || ready ? u.notes : '');
   $('news').hidden = dev || !(ready || can && !cfg.settings.auto_update) || later === u.state + u.version; $('n_text').textContent = ready ? `Scalpel ${u.version} is ready.` : `Scalpel ${u.version} is available.`; $('n_go').textContent = $('s_install').textContent;
   const s = cfg.sending, done = s.version && !s.busy, text = !done ? '' : s.ok ? `Version ${s.version} was sent. Other copies find it within about 30 minutes, or when they press Check now.` : `Version ${s.version} was not sent.`;
-  $('s_dev').hidden = !dev; $('s_send').disabled = s.busy; $('s_log').textContent = s.busy ? `Building and sending version ${s.version}. This takes a minute or two.` : text + (done && !s.ok ? '\n' + s.log : '');
+  $('s_dev').hidden = !dev; $('s_send').disabled = s.busy; $('s_log').textContent = s.busy ? `Building and sending version ${s.version}.` : text + (done && !s.ok ? '\n' + s.log : '');
   if (done && s.ok && $('s_new').value === s.version) { $('s_new').value = s.version.replace(/\d+$/, n => +n + 1); $('s_changes').value = ''; }
-  $('n_go').hidden = dev; $('n_later').textContent = dev ? 'OK' : 'Later'; if (dev && done && later !== 'sent' + s.version + s.log) { $('news').hidden = false; $('n_text').textContent = text; } // also seen when Settings is closed
+  $('n_go').hidden = dev; $('n_later').textContent = dev ? 'OK' : 'Later'; showProgress(); if (dev && done && later !== 'sent' + s.version + s.log) { $('news').hidden = false; $('n_text').textContent = text; } // also seen when Settings is closed
 }
+// The bar moves by the clock inside a step and never past it, because only the end of a step is certain
+let stepAt = 0, stepName = '';
+function showProgress() {
+  const s = cfg.sending, open = $('settings').open; $('s_bar').hidden = !s.busy; $('n_bar').hidden = !s.busy || open; if (!s.busy) return void (stepName = '');
+  if (s.step !== stepName) { stepName = s.step; stepAt = performance.now(); } const gone = (performance.now() - stepAt) / 1000, share = s.takes ? Math.min(.97, gone / s.takes) : 0, value = Math.min(99, Math.round(((s.before || 0) + (s.part || 0) * share) * 100));
+  const left = Math.max(0, (s.takes || 0) - gone) + (s.left || 0), end = new Date(Date.now() + left * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'}), text = !s.takes ? `${s.step || 'Working'}.` : `${s.step}, ${value}%. ` + (gone > s.takes * 1.2 + 3 ? 'This step takes longer than last time.' : left < 5 ? 'Nearly done.' : `About ${left < 60 ? Math.ceil(left / 5) * 5 + ' seconds' : Math.ceil(left / 60) + ' minutes'} left, done around ${end}.`);
+  for (const id of ['s_bar', 'n_bar']) { $(id).firstChild.value = value; $(id).lastChild.textContent = text; }
+}
+setInterval(showProgress, 500);
 async function install() { if (cfg.update.state !== 'ready') return void await post('/update', {install: true}); if (timer) await flush(); await queue; if (app()) app().postMessage('restart'); else say('Close and reopen Scalpel to finish.'); }
 $('s_install').onclick = $('n_go').onclick = install; $('n_later').onclick = () => { later = cfg.settings.dev ? 'sent' + cfg.sending.version + cfg.sending.log : cfg.update.state + cfg.update.version; $('news').hidden = true; };
 $('s_check').onclick = () => post('/update', {install: cfg.settings.auto_update}); $('s_auto').onchange = async e => { if (await set({auto_update: e.target.checked})) { if (e.target.checked) post('/update', {install: true}); } else e.target.checked = cfg.settings.auto_update; showUpdate(); };

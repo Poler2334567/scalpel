@@ -5,9 +5,10 @@ It changes a model file only when its code is saved in the Code tab or sent by a
 import base64, glob, hashlib, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from team import Team, clean as clean_team
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # the Python inside the Windows version does not look beside the script by itself
+from team import Team, clean as clean_team
 WINDOW = "--window" in sys.argv
 if WINDOW: sys.argv.remove("--window")
 WINDOWS = os.name == "nt"
@@ -349,15 +350,33 @@ def updates():
     while True:
         look_for_update(settings["auto_update"]); time.sleep(1800)
 
-sending = dict(busy=False, log="", version="", ok=False)
+sending = dict(busy=False, log="", version="", ok=False, step="", part=0., before=0., takes=0., left=0.)  # before, part: the share of the work that is done, and of this step. takes, left: seconds for this step, and for the steps after it
+STEPS = dict(app=("Building the Windows app", 9), pack=("Packing the files", 1), test=("Testing that it starts", 2), zip=("Making the update file", 13), setup=("Building the installer", 5), upload=("Uploading to GitHub", 25))  # seconds are a first guess: the last real times replace them
 def send_update(version, notes):  # dev copy only: builds the Windows version and puts it on GitHub, where the other copies look
-    script = HERE.parent / "release.py"; ok = False
+    script = HERE.parent / "release.py"; ok = False; file = HOME / "send-times.json"; took, now, start = {}, "", time.monotonic()
+    try: known = {k: float(v) for k, v in json.loads(file.read_text(encoding="utf-8")).items() if k in STEPS}
+    except (OSError, ValueError, TypeError, AttributeError): known = {}
+    secs = {k: max(.5, known.get(k, v[1])) for k, v in STEPS.items()}; names, total = list(STEPS), sum(secs.values())
     try:
-        run = subprocess.run([sys.executable, str(script), version, "--publish"], input=notes, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, env=client("gh")[1])
-        text = (run.stdout + run.stderr).strip()[-1500:]
-        ok = not run.returncode
-        if ok: VERSION["version"] = version
-    except (OSError, subprocess.TimeoutExpired) as e: text = f"Not sent: {e}"
+        run = subprocess.Popen([sys.executable, str(script), version, "--publish"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=client("gh")[1])
+        late = threading.Timer(900, run.kill); late.start(); lines = []
+        try:
+            try: run.stdin.write(notes); run.stdin.close()
+            except OSError: pass  # it stopped already, and says why below
+            for line in run.stdout:
+                name = line[5:].strip()
+                if not line.startswith("STEP ") or name not in STEPS: lines.append(line); continue
+                if now: took[now] = time.monotonic() - start
+                now, start, k = name, time.monotonic(), names.index(name)
+                with lock: sending.update(step=STEPS[name][0], before=sum(secs[n] for n in names[:k]) / total, part=secs[name] / total, takes=secs[name], left=sum(secs[n] for n in names[k + 1:])); mail["id"] += 1; lock.notify_all()
+            ok = not run.wait()
+        finally: late.cancel()
+        text = "".join(lines).strip()[-1500:]
+        if ok:
+            VERSION["version"] = version; took[now] = time.monotonic() - start
+            try: file.write_text(json.dumps(took), encoding="utf-8")
+            except OSError: pass  # only the estimate gets worse
+    except OSError as e: text = f"Not sent: {e}"
     with lock: sending.update(busy=False, log=text, ok=ok); mail["id"] += 1; lock.notify_all()
 
 def watch():
@@ -461,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     with lock:
                         if sending["busy"]: error = "An update is already being sent."
-                        else: sending.update(busy=True, log="", version=d["version"], ok=False); mail["id"] += 1; lock.notify_all(); threading.Thread(target=send_update, args=(d["version"], str(d.get("notes", ""))), daemon=True).start()
+                        else: sending.update(busy=True, log="", version=d["version"], ok=False, step="Getting ready", part=0., before=0., takes=0., left=0.); mail["id"] += 1; lock.notify_all(); threading.Thread(target=send_update, args=(d["version"], str(d.get("notes", ""))), daemon=True).start()
             except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired) as e: error = f"It did not work: {e}"
             return self.answer(dict(error=error), 400 if error else 200)
         if url.path == "/edit":  # an AI: a JSON list of changes, see AGENTS.md
