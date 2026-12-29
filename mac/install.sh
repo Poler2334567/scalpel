@@ -15,4 +15,7 @@ for kv in "CFBundleName=Scalpel" "CFBundleExecutable=Scalpel" "CFBundleIdentifie
   /usr/libexec/PlistBuddy -c "Add :${kv%%=*} string ${kv#*=}" "$P" >/dev/null
 done
 /usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$P"
-echo "Installed $APP"
+# signed last: without a signature macOS loses track of the folder permission, and a rebuilt app needs a fresh one
+codesign --force --sign - "$APP"
+tccutil reset SystemPolicyDocumentsFolder local.scalpel >/dev/null || true
+echo "Installed $APP. Click OK when it asks for your Documents folder."

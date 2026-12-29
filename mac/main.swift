@@ -12,9 +12,19 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, 
         let path = { (key: String) in (info[key] as! String as NSString).expandingTildeInPath } // survives a renamed home folder
         server.executableURL = URL(fileURLWithPath: path("PythonPath"))
         server.arguments = [path("ServerPath")]
-        try? server.run()
+        server.terminationHandler = { [weak self] _ in DispatchQueue.main.async { self?.serverStopped() } }
+        do { try server.run() } catch { serverStopped() }
         makeMenu()
         openMain()
+    }
+    var quitting = false
+    func serverStopped() { // without this the window just stays white
+        if quitting { return }
+        let alert = NSAlert()
+        alert.messageText = "Scalpel's server stopped"
+        alert.informativeText = "The Mac may be blocking Scalpel from your files. Open System Preferences, Security & Privacy, Privacy, Files and Folders, and tick the folder under Scalpel. If it is already ticked, run mac/install.sh again and click OK when the Mac asks."
+        alert.runModal()
+        NSApp.terminate(nil)
     }
     func openMain() { show(WKWebViewConfiguration(), main: true).load(URLRequest(url: url)) }
 
@@ -52,7 +62,7 @@ class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate, 
     }
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool { if !hasVisibleWindows { openMain() }; return true }
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
-    func applicationWillTerminate(_ note: Notification) { if server.isRunning { server.terminate() } }
+    func applicationWillTerminate(_ note: Notification) { quitting = true; if server.isRunning { server.terminate() } }
 
     func makeMenu() {
         let menu = NSMenu()
